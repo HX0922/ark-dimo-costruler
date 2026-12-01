@@ -18,6 +18,68 @@ DEFAULT_NODE_COLORS: tuple[str, ...] = (
 )
 
 
+def frames_to_game_sec_frame_parts(
+    frames: int,
+    *,
+    one_based: bool = False,
+) -> tuple[bool, int, int]:
+    """Convert absolute logical frames (zero = stage loaded & battle started) to Arknights stopwatch.
+
+    Arknights in-game frame-to-second rounding rule (``docs/domain-mechanics.md`` §3):
+    - ``one_based=False`` (default ``0_to_n-1``):
+      - Seconds 0..9:  30 frames/sec  (00..29)
+      - Second 10:     31 frames/sec  (00..30)
+      - Seconds 11+:   30 frames/sec  (00..29)
+    - ``one_based=True`` (``1_to_n``):
+      - Seconds 0..9:  30 frames/sec  (01..30)
+      - Second 10:     31 frames/sec  (01..31)
+      - Seconds 11+:   30 frames/sec  (01..30)
+    """
+    n = int(frames)
+    offset = 1 if one_based else 0
+    if n < 0:
+        a = abs(n)
+        return True, a // DEFAULT_TIMELINE_FPS, a % DEFAULT_TIMELINE_FPS
+    if n < 300:
+        return False, n // 30, (n % 30) + offset
+    if n <= 330:
+        return False, 10, (n - 300) + offset
+    rem = n - 331
+    return False, 11 + rem // 30, (rem % 30) + offset
+
+
+def frames_to_game_sec_frame(
+    frames: int | None,
+    *,
+    display_mode: str = "0_to_n-1",
+) -> str:
+    """Format logical frames as ``xx秒xx帧`` with unified 0-29/30 or 1-30/31 convention."""
+    if frames is None:
+        return "--秒--帧"
+    one_based = display_mode == "1_to_n"
+    negative, sec, fr = frames_to_game_sec_frame_parts(frames, one_based=one_based)
+    sign = "-" if negative else ""
+    return f"{sign}{sec:02d}秒{fr:02d}帧"
+
+
+def game_sec_frame_to_frames(
+    seconds: int,
+    frame_in_sec: int = 0,
+    *,
+    display_mode: str = "0_to_n-1",
+) -> int:
+    """Convert Arknights ``(seconds, frame_in_sec)`` (with 31-frame 10th second) to logical frames."""
+    sec = int(seconds)
+    fr = int(frame_in_sec)
+    if sec < 0:
+        return -(abs(sec) * 30 + abs(fr))
+    if display_mode == "1_to_n":
+        fr = max(0, fr - 1)
+    if sec <= 10:
+        return sec * 30 + fr
+    return 331 + (sec - 11) * 30 + fr
+
+
 def frames_to_timecode(frames: int | None, *, fps: int = DEFAULT_TIMELINE_FPS) -> str:
     """Format logical frames into ``MM:SS:FF`` (compatible with ArknightsCostBarRuler 30 FPS)."""
     if frames is None:

@@ -123,6 +123,7 @@ class ClockReading:
     direction: Direction = Direction.RISING
     is_paused: bool = False
     in_battle: bool = False
+    is_flaky: bool = False
     candidates_px: tuple[int, ...] = ()
     selected_px: int | None = None
     net_advance: int = 0

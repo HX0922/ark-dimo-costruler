@@ -107,9 +107,9 @@ class TestStage4And5OcclusionEdgeCases(unittest.TestCase):
     def test_full_cycle_monotonic_tracking(self) -> None:
         profile = resolve_profile("pc_1440p")
         scenario = SyntheticScenario(
-            resolution=Resolution(2560, 1440),
-            full_px=1108,
-            start_oc=541,
+            resolution=profile.native_resolution,
+            full_px=profile.lut.native_full_px,
+            start_oc=profile.lut.entry_offset,
             total_ticks=1400,
             frames_per_tick=1,
             hz=60.0,
@@ -246,7 +246,10 @@ class TestStage4And5OcclusionEdgeCases(unittest.TestCase):
 
         self.assertEqual(results[2].source, ClockSource.ORANGE_SEAL)
         self.assertEqual(results[3].source, ClockSource.ORANGE_FROZEN)
-        self.assertEqual(results[3].total_frame, results[2].total_frame)
+        # While seal bar is transiently occluded on tick 3, the moving white DP bar acts as
+        # secondary criterion (+1 frame) without flickering to COSTBAR_FALLBACK.
+        self.assertEqual(results[3].note, "costbar_assist_occlusion")
+        self.assertEqual(results[3].total_frame, results[2].total_frame + 1)  # type: ignore[operator]
 
     def test_quantization_plateau_smooth_advance_and_post_occlusion_reanchor(self) -> None:
         """1080p/30Hz integer-pixel plateaus advance smoothly; post-occlusion requires CONFIRM_ADVANCE=8."""

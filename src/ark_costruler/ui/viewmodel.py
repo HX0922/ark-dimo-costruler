@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ark_costruler.compat.api_protocol import VALID_DISPLAY_MODES, format_cycle_display
-from ark_costruler.compat.timeline import frames_to_timecode
+from ark_costruler.compat.timeline import frames_to_game_sec_frame
 from ark_costruler.core.calibration import CalibrationResult
 from ark_costruler.core.engine import RulerEngine, RulerSnapshot
 from ark_costruler.types import ClockSource, Direction
@@ -36,7 +36,7 @@ SCALE_PRESETS: tuple[float, ...] = (0.75, 1.0, 1.25, 1.5)
 
 @dataclass(frozen=True, slots=True)
 class OverlayState:
-    timecode_text: str = "--:--:--"
+    timecode_text: str = "--秒--帧"
     frame_text: str = "----"
     cycle_frame_text: str = "----"
     cycle_total_text: str = "/1199"
@@ -48,6 +48,7 @@ class OverlayState:
     status_line: str = "Waiting for capture..."
     cursor_blocked: bool = False
     is_paused: bool = False
+    is_flaky: bool = False
     is_calibrating: bool = False
     lap_active: bool = False
     can_undo_reset: bool = False
@@ -78,7 +79,7 @@ class OverlayViewModel:
         period = self.engine.clock.lut.period_frames
 
         total_frame = snapshot.adjusted_total_frame
-        timecode_text = frames_to_timecode(total_frame)
+        timecode_text = frames_to_game_sec_frame(total_frame, display_mode=self.engine.display_mode)
         frame_text = f"F {total_frame:d}" if total_frame is not None else "F ----"
 
         disp_oc, disp_total = format_cycle_display(reading.oc, period, self.engine.display_mode)
@@ -93,15 +94,21 @@ class OverlayViewModel:
             relative_text = ""
 
         cursor_blocked = reading.source == ClockSource.ORANGE_FROZEN
-        hairline_color = PALETTE_AMBER if cursor_blocked else badge_color
+        if reading.is_flaky:
+            badge_text = "FLAKY"
+            badge_color = PALETTE_DANGER
+            hairline_color = PALETTE_DANGER
+        else:
+            hairline_color = PALETTE_AMBER if cursor_blocked else badge_color
 
         pause_flag = " [PAUSE]" if reading.is_paused else ""
+        flaky_flag = " [FLAKY]" if reading.is_flaky else ""
         cal_flag = " [CAL]" if self._calibrating else ""
         lut_flag = "LUT:local" if snapshot.calibrated_lut else "LUT:nominal"
         w, h = snapshot.frame_resolution
         status_line = (
             f"{snapshot.profile_name} ({snapshot.backend_name}) · {w}x{h} · {lut_flag}"
-            f"{pause_flag}{cal_flag}"
+            f"{pause_flag}{flaky_flag}{cal_flag}"
         )
 
         self.state = OverlayState(
@@ -117,6 +124,7 @@ class OverlayViewModel:
             status_line=status_line,
             cursor_blocked=cursor_blocked,
             is_paused=reading.is_paused,
+            is_flaky=reading.is_flaky,
             is_calibrating=self._calibrating,
             lap_active=self.engine.lap_active,
             can_undo_reset=self.engine.can_undo_reset,

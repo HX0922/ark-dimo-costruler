@@ -89,11 +89,16 @@ class MonotonicSolver:
         self._anchor_fill_px: int | None = None
         self._ticks_since_sync: int = 0
         self._lost_sync: bool = False
+        self._lost_sync_elapsed_s: float = 0.0
+        self._paused_anchor_hits: int = 0
 
         # Tentative re-anchor accumulator
         self._pending_start_frame: int | None = None
         self._pending_latest: TentativeSolution | None = None
         self._pending_rising: bool | None = None
+        self._pending_distinct_px: int = 0
+        self._pending_miss_ticks: int = 0
+        self._pending_crossed_peak: bool = False
 
         # Short-term fill trajectory for Gate ① (fade-in shrink detection)
         self._traj_last_fill: int | None = None
@@ -105,6 +110,8 @@ class MonotonicSolver:
         self._anchor_fill_px = None
         self._ticks_since_sync = 0
         self._lost_sync = False
+        self._lost_sync_elapsed_s = 0.0
+        self._paused_anchor_hits = 0
         self._clear_pending()
         self._traj_last_fill = None
 
@@ -129,30 +136,62 @@ class MonotonicSolver:
         self._pending_start_frame = None
         self._pending_latest = None
         self._pending_rising = None
+        self._pending_distinct_px = 0
+        self._pending_miss_ticks = 0
+        self._pending_crossed_peak = False
 
     def _to_total_frame(self, oc: int, cycle: int) -> int:
         return cycle * self.lut.period_frames + oc - self.lut.entry_offset
 
-    def _solve_tentative(self, fill_px: int) -> list[TentativeSolution]:
+    def _make_solution(
+        self,
+        clamped: int,
+        direction: Direction,
+        cycle: int,
+        snap: DirectionSnapshot | None = None,
+    ) -> TentativeSolution:
+        if snap is None:
+            snap = DirectionSnapshot(direction=direction, cycle=cycle, last_fill_px=clamped)
+        oc = self.lut.lookup(clamped, direction)
+        if (
+            self._anchor_frame is not None
+            and self._anchor_fill_px is not None
+            and clamped == self._anchor_fill_px
+            and cycle == self.fsm.cycle
+            and direction == self.fsm.direction
+            and self._anchor_oc is not None
+            and oc < self._anchor_oc
+        ):
+            # Holding the same plateau pixel after an entry-offset anchor snap (e.g. oc=539/540)
+            oc = self._anchor_oc
+        total = self._to_total_frame(oc, cycle)
+        delta = 0 if self._anchor_frame is None else (total - self._anchor_frame)
+        return TentativeSolution(
+            fill_px=clamped,
+            oc=oc,
+            cycle=cycle,
+            total_frame=total,
+            delta=delta,
+            direction=direction,
+            fsm_snapshot=snap,
+        )
+
+    def _solve_tentative(self, fill_px: int, *, allow_cross_phase: bool = False) -> list[TentativeSolution]:
         """Generate candidate interpretations for a single right-edge pixel width."""
         clamped = max(0, min(int(fill_px), self.lut.full_px))
         snap = self.fsm.peek(clamped)
-        oc = self.lut.lookup(clamped, snap.direction)
-        total = self._to_total_frame(oc, snap.cycle)
-        delta = 0 if self._anchor_frame is None else (total - self._anchor_frame)
-        solutions = [
-            TentativeSolution(
-                fill_px=clamped,
-                oc=oc,
-                cycle=snap.cycle,
-                total_frame=total,
-                delta=delta,
-                direction=snap.direction,
-                fsm_snapshot=snap,
-            )
+        solutions: list[TentativeSolution] = [
+            self._make_solution(clamped, snap.direction, snap.cycle, snap)
         ]
+        seen: set[tuple[int, Direction]] = {(snap.cycle, snap.direction)}
 
-        # Also consider cycle wrap when recovering across empty while currently FALLING
+        def _add(direction: Direction, cycle: int) -> None:
+            key = (cycle, direction)
+            if key not in seen:
+                seen.add(key)
+                solutions.append(self._make_solution(clamped, direction, cycle))
+
+        # Normal cycle wrap when recovering across empty while currently FALLING
         if (
             self.fsm.direction == Direction.FALLING
             and snap.direction == Direction.FALLING
@@ -160,36 +199,63 @@ class MonotonicSolver:
             and self.fsm.last_fill_px <= self.fsm.near_empty_px * 3
             and clamped > 0
         ):
-            wrap_snap = DirectionSnapshot(
-                direction=Direction.RISING,
-                cycle=self.fsm.cycle + 1,
-                last_fill_px=clamped,
-            )
-            wrap_oc = self.lut.lookup(clamped, Direction.RISING)
-            wrap_total = self._to_total_frame(wrap_oc, wrap_snap.cycle)
-            wrap_delta = 0 if self._anchor_frame is None else (wrap_total - self._anchor_frame)
-            solutions.append(
-                TentativeSolution(
-                    fill_px=clamped,
-                    oc=wrap_oc,
-                    cycle=wrap_snap.cycle,
-                    total_frame=wrap_total,
-                    delta=wrap_delta,
-                    direction=Direction.RISING,
-                    fsm_snapshot=wrap_snap,
-                )
-            )
+            _add(Direction.RISING, self.fsm.cycle + 1)
+
+        # When desynced (_lost_sync / post-occlusion recovery), also consider cross-phase
+        # hypotheses so an occlusion spanning a peak, falling ramp, or cycle wrap always
+        # finds the true bar instead of deadlocking forever.
+        if allow_cross_phase and clamped > 0 and self._anchor_frame is not None:
+            rising_dir = Direction.ARMED if clamped >= self.fsm.armed_threshold_px else Direction.RISING
+            _add(rising_dir, self.fsm.cycle)
+            _add(Direction.FALLING, self.fsm.cycle)
+            _add(rising_dir, self.fsm.cycle + 1)
+            _add(Direction.FALLING, self.fsm.cycle + 1)
+            if self._pending_latest is not None and self._pending_latest.cycle > self.fsm.cycle:
+                _add(rising_dir, self._pending_latest.cycle)
+                _add(Direction.FALLING, self._pending_latest.cycle)
+                _add(rising_dir, self._pending_latest.cycle + 1)
 
         return solutions
 
     def _gate_trajectory_consistent(self, cand: TentativeSolution) -> bool:
         """Gate ①: candidate direction must match observed fill trajectory."""
-        ref_fill = (
-            self._pending_latest.fill_px
-            if self._pending_latest is not None
-            else self._anchor_fill_px
-        )
+        if self._pending_latest is not None:
+            prev = self._pending_latest
+            max_step = max(8, 6 * (self._pending_miss_ticks + 1))
+            step_f = cand.total_frame - prev.total_frame
+            if step_f < 0 or step_f > max_step:
+                return False
+            if cand.cycle > prev.cycle:
+                # Cycle wrap from FALLING near empty into next cycle RISING
+                return (
+                    cand.rising
+                    and prev.direction == Direction.FALLING
+                    and prev.fill_px <= self.fsm.near_empty_px * 3
+                )
+            if cand.cycle < prev.cycle:
+                return False
+            if prev.rising and not cand.rising:
+                # Genuine peak turn during recovery: near-peak -> upper falling ramp
+                return (
+                    prev.fill_px >= self.lut.full_px - 30
+                    and cand.fill_px >= self.lut.full_px - 80
+                    and cand.fill_px <= prev.fill_px
+                )
+            if cand.rising:
+                return cand.fill_px >= prev.fill_px - 2
+            return cand.fill_px <= prev.fill_px + 2
+
+        ref_fill = self._anchor_fill_px
         if ref_fill is None:
+            return True
+
+        # Cross-phase recovery hypothesis starting a fresh tentative branch after _lost_sync:
+        # do not reject against the stale pre-occlusion pixel from another phase/cycle;
+        # Gate ② (physical upper bound) and multi-frame confirmation validate it.
+        if self._lost_sync and (
+            cand.cycle > self.fsm.cycle
+            or (self.fsm.direction != Direction.FALLING and cand.direction == Direction.FALLING)
+        ):
             return True
 
         if cand.rising:
@@ -199,8 +265,8 @@ class MonotonicSolver:
             # During RISING, a clear contraction (e.g. operator detail-page fade-in) fails Gate ①.
             if cand.fill_px < ref_fill - 2:
                 return False
-            # Also reject if local short-term trajectory is strictly shrinking.
-            if self._traj_last_fill is not None and cand.fill_px < self._traj_last_fill - 3:
+            # While synced, also reject if local short-term trajectory is strictly shrinking.
+            if not self._lost_sync and self._traj_last_fill is not None and cand.fill_px < self._traj_last_fill - 3:
                 return False
             return True
 
@@ -226,6 +292,35 @@ class MonotonicSolver:
         best_key = (0 if current_best.delta > 0 else 1, current_best.delta)
         return cand_key < best_key
 
+    def _is_better_recovery(
+        self,
+        cand: TentativeSolution,
+        current_best: TentativeSolution | None,
+        *,
+        is_paused: bool,
+        hint_frame: int | None,
+        cap_rise: int,
+    ) -> bool:
+        if current_best is None:
+            return True
+
+        def _key(sol: TentativeSolution) -> tuple[int, int, int, int]:
+            if self._pending_latest is not None:
+                step = sol.total_frame - self._pending_latest.total_frame
+                if 0 <= step <= max(cap_rise, 6):
+                    # Strongly prefer continuing the active tentative trajectory
+                    if is_paused:
+                        return (0, 0 if step == 0 else 1, step, sol.delta)
+                    return (0, 0 if step > 0 else 1, step, sol.delta)
+            if hint_frame is not None:
+                dist = abs(sol.total_frame - hint_frame)
+                pos_rank = 0 if (is_paused and sol.delta == 0) or (not is_paused and sol.delta > 0) else 1
+                return (1, dist, pos_rank, sol.delta)
+            pos_rank = 0 if (is_paused and sol.delta == 0) or (not is_paused and sol.delta > 0) else 1
+            return (2, pos_rank, sol.delta, 0)
+
+        return _key(cand) < _key(current_best)
+
     def _commit(self, sol: TentativeSolution) -> None:
         self._anchor_frame = sol.total_frame
         self._anchor_oc = sol.oc
@@ -233,6 +328,8 @@ class MonotonicSolver:
         self.fsm.apply(sol.fsm_snapshot)
         self._ticks_since_sync = 0
         self._lost_sync = False
+        self._lost_sync_elapsed_s = 0.0
+        self._paused_anchor_hits = 0
         self._traj_last_fill = sol.fill_px
         self._clear_pending()
 
@@ -256,12 +353,94 @@ class MonotonicSolver:
         *,
         is_paused: bool,
         hz: float = 60.0,
+        allow_paused_trough_step: bool = False,
+        hint_frame: int | None = None,
+        dt_s: float = 0.0,
     ) -> SolverStepResult:
         """Process one tick's multi-candidate right edges and return the monotonic frame reading."""
         self._ticks_since_sync += 1
+        if self._lost_sync and dt_s > 0.0:
+            self._lost_sync_elapsed_s += min(dt_s, 1.0)
 
         if not candidates:
+            # Natural empty trough at the bottom of FALLING (oc=1199 -> cycle+1 oc=0..2):
+            # advance smoothly to fill=0 without triggering _lost_sync / 8-frame reanchor lag,
+            # while still freezing immediately if paused with no white-bar advance (guards §3.1c
+            # portrait full-cover) or if emptiness persists beyond the 0.2x trough window.
+            trough_tick_limit = max(15, int(hz * 1.5))
+            if (
+                (not is_paused or allow_paused_trough_step)
+                and self._anchor_frame is not None
+                and self.fsm.direction == Direction.FALLING
+                and self.fsm.last_fill_px is not None
+                and 0 < self.fsm.last_fill_px <= self.fsm.near_empty_px
+                and (is_paused or self._ticks_since_sync <= trough_tick_limit)
+            ):
+                if self._anchor_oc is not None and self._anchor_oc >= self.lut.period_frames - 1:
+                    # Exact cycle wrap: oc=1199 -> (cycle+1, oc=0) in RISING (+1 logical frame)
+                    trough_cycle = self.fsm.cycle + 1
+                    trough_oc = 0
+                    trough_dir = Direction.RISING
+                else:
+                    trough_cycle = self.fsm.cycle
+                    trough_oc = self.lut.lookup(0, Direction.FALLING)
+                    trough_dir = Direction.FALLING
+                trough_total = self._to_total_frame(trough_oc, trough_cycle)
+                if trough_total >= self._anchor_frame:
+                    trough_snap = DirectionSnapshot(
+                        direction=trough_dir,
+                        cycle=trough_cycle,
+                        last_fill_px=0,
+                    )
+                    trough_sol = TentativeSolution(
+                        fill_px=0,
+                        oc=trough_oc,
+                        cycle=trough_cycle,
+                        total_frame=trough_total,
+                        delta=trough_total - self._anchor_frame,
+                        direction=trough_dir,
+                        fsm_snapshot=trough_snap,
+                    )
+                    self._commit(trough_sol)
+                    return SolverStepResult(
+                        total_frame=self._anchor_frame,
+                        oc=self._anchor_oc,
+                        cycle=self.fsm.cycle,
+                        direction=self.fsm.direction,
+                        selected_px=0,
+                        committed=True,
+                        frozen=False,
+                        net_advance=0,
+                        ticks_since_sync=self._ticks_since_sync,
+                        note="falling_trough_zero",
+                    )
+            in_natural_trough = (
+                self._anchor_frame is not None
+                and self.fsm.last_fill_px == 0
+                and (
+                    self.fsm.direction == Direction.FALLING
+                    or (self.fsm.direction == Direction.RISING and self._anchor_oc == 0)
+                )
+            )
+            if in_natural_trough and (is_paused or self._ticks_since_sync <= trough_tick_limit):
+                # Still sitting on the natural 1-3 frame empty trough (1x, 0.2x, or paused T-step)
+                return SolverStepResult(
+                    total_frame=self._anchor_frame,
+                    oc=self._anchor_oc,
+                    cycle=self.fsm.cycle,
+                    direction=self.fsm.direction,
+                    selected_px=0,
+                    committed=False,
+                    frozen=False,
+                    net_advance=0,
+                    ticks_since_sync=self._ticks_since_sync,
+                    note="falling_trough_hold",
+                )
             self._lost_sync = True
+            if self._pending_latest is not None:
+                self._pending_miss_ticks += 1
+                if self._pending_miss_ticks > 3:
+                    self._clear_pending()
             return self._keep_last("empty_candidates")
 
         cap_rise = max_forward_for(hz)
@@ -314,38 +493,105 @@ class MonotonicSolver:
             return self._keep_last("initial_confirming")
 
         best: TentativeSolution | None = None
+        wall_room = int(self._lost_sync_elapsed_s * 35.0) if self._lost_sync else 0
         for raw_fill in candidates:
-            for cand in self._solve_tentative(raw_fill):
+            for cand in self._solve_tentative(raw_fill, allow_cross_phase=self._lost_sync):
                 # Gate ①: trajectory direction consistency
                 if not self._gate_trajectory_consistent(cand):
                     continue
 
-                # Gate ②: physical upper bound scaled by ticks_since_sync
+                # Gate ②: physical upper bound scaled by ticks_since_sync (plus wall-clock
+                # guard when recovering from desync so capture stalls never lock out recovery).
                 cap = cap_tight if (is_paused or not cand.rising) else cap_rise
-                room = cap * max(1, self._ticks_since_sync)
+                room = max(cap * max(1, self._ticks_since_sync), wall_room)
                 if cand.delta < 0 or cand.delta > room:
                     continue
 
-                if self._is_better(cand, best, is_paused=is_paused):
+                if self._lost_sync:
+                    if self._is_better_recovery(
+                        cand,
+                        best,
+                        is_paused=is_paused,
+                        hint_frame=hint_frame,
+                        cap_rise=cap_rise,
+                    ):
+                        best = cand
+                elif self._is_better(cand, best, is_paused=is_paused):
                     best = cand
 
+        if best is None and self._lost_sync and self._pending_latest is not None and self._pending_distinct_px <= 1:
+            # An unconfirmed 1-frame spike artifact in _pending_latest must not block
+            # starting recovery on the real bar right away.
+            self._clear_pending()
+            for raw_fill in candidates:
+                for cand in self._solve_tentative(raw_fill, allow_cross_phase=True):
+                    if not self._gate_trajectory_consistent(cand):
+                        continue
+                    cap = cap_tight if (is_paused or not cand.rising) else cap_rise
+                    room = max(cap * max(1, self._ticks_since_sync), wall_room)
+                    if cand.delta < 0 or cand.delta > room:
+                        continue
+                    if self._is_better_recovery(
+                        cand,
+                        best,
+                        is_paused=is_paused,
+                        hint_frame=hint_frame,
+                        cap_rise=cap_rise,
+                    ):
+                        best = cand
+
         if best is None:
-            # All candidates rejected: mark lost_sync and reset tentative pending counter
+            # All candidates rejected: mark lost_sync; tolerate brief 1-3 tick blinks
+            # during an active recovery before wiping tentative progress.
             self._lost_sync = True
+            self._paused_anchor_hits = 0
             if self._pending_latest is not None:
-                self._clear_pending()
-            # Track raw leading candidate for shrink detection only while no valid match exists
+                self._pending_miss_ticks += 1
+                if self._pending_miss_ticks > 3:
+                    self._clear_pending()
+            # Track raw leading candidate for shrink detection only while synced
             self._traj_last_fill = max(0, min(int(candidates[0]), self.lut.full_px))
             return self._keep_last("all_candidates_rejected")
 
         # Update trajectory reference using winning candidate
         self._traj_last_fill = best.fill_px
+        self._pending_miss_ticks = 0
 
         cap = cap_tight if (is_paused or not best.rising) else cap_rise
 
-        # Paused Δ == 0 keeps lock synchronized cleanly
+        # Paused Δ == 0: keep lock synchronized cleanly; if recovering from a momentary
+        # occlusion blink while paused at the exact same anchor frame, recover cleanly.
         if is_paused and best.delta == 0:
-            self._ticks_since_sync = 0
+            if not self._lost_sync:
+                self._ticks_since_sync = 0
+                return SolverStepResult(
+                    total_frame=self._anchor_frame,
+                    oc=self._anchor_oc,
+                    cycle=self.fsm.cycle,
+                    direction=self.fsm.direction,
+                    selected_px=best.fill_px,
+                    committed=False,
+                    frozen=False,
+                    net_advance=self.net_advance,
+                    ticks_since_sync=self._ticks_since_sync,
+                    note="paused_hold",
+                )
+            if hint_frame is None or abs(best.total_frame - hint_frame) <= 1:
+                self._paused_anchor_hits += 1
+                if self._paused_anchor_hits >= 4:
+                    self._commit(best)
+                    return SolverStepResult(
+                        total_frame=self._anchor_frame,
+                        oc=self._anchor_oc,
+                        cycle=self.fsm.cycle,
+                        direction=self.fsm.direction,
+                        selected_px=best.fill_px,
+                        committed=True,
+                        frozen=False,
+                        net_advance=0,
+                        ticks_since_sync=self._ticks_since_sync,
+                        note="reanchor_confirmed",
+                    )
             return SolverStepResult(
                 total_frame=self._anchor_frame,
                 oc=self._anchor_oc,
@@ -353,11 +599,13 @@ class MonotonicSolver:
                 direction=self.fsm.direction,
                 selected_px=best.fill_px,
                 committed=False,
-                frozen=False,
+                frozen=True,
                 net_advance=self.net_advance,
                 ticks_since_sync=self._ticks_since_sync,
-                note="paused_hold",
+                note="reanchor_pending",
             )
+
+        self._paused_anchor_hits = 0
 
         # Unpaused Δ == 0: hold readout without resetting ticks_since_sync (defeats static VFX residue)
         if not is_paused and best.delta == 0:
@@ -368,16 +616,21 @@ class MonotonicSolver:
                 direction=self.fsm.direction,
                 selected_px=best.fill_px,
                 committed=False,
-                frozen=False,
+                frozen=self._lost_sync,
                 net_advance=self.net_advance,
                 ticks_since_sync=self._ticks_since_sync,
-                note="unpaused_zero_delta_hold",
+                note="reanchor_pending" if self._lost_sync else "unpaused_zero_delta_hold",
             )
 
         # Smooth synchronized tracking: directly commit small continuous forward steps.
-        # Require 8-frame net-advance confirmation only after genuine occlusion/desync
-        # (_lost_sync) or when jumping more than a single-tick physical cap.
-        needs_reanchor = self._lost_sync or best.delta > cap
+        # Require monotonic confirmation after genuine occlusion/desync (_lost_sync)
+        # or when jumping more than a single-tick physical cap.
+        eff_cap = (
+            max(cap, 4)
+            if (self._anchor_fill_px == 0 and self._anchor_oc == 0 and best.rising)
+            else cap
+        )
+        needs_reanchor = self._lost_sync or best.delta > eff_cap
         if not needs_reanchor:
             self._commit(best)
             return SolverStepResult(
@@ -393,24 +646,55 @@ class MonotonicSolver:
                 note="synced_advance",
             )
 
-        # Desynced / post-occlusion re-anchoring: accumulate net advance until >= CONFIRM_ADVANCE
-        if self._pending_rising is not None and self._pending_rising != best.rising:
-            # Trajectory flipped direction -> restart tentative accumulator
-            self._clear_pending()
-
+        # Desynced / post-occlusion re-anchoring: accumulate monotonic progress cleanly
+        # across rising, peak turns, falling ramps, and cycle wraps.
         if self._pending_start_frame is None or self._pending_latest is None:
             self._pending_start_frame = best.total_frame
             self._pending_latest = best
             self._pending_rising = best.rising
+            self._pending_distinct_px = 1
+            self._pending_crossed_peak = False
         elif best.total_frame >= self._pending_latest.total_frame:
+            prev_latest = self._pending_latest
+            if (
+                prev_latest.rising
+                and not best.rising
+                and prev_latest.fill_px >= self.lut.full_px - 30
+                and best.fill_px >= self.lut.full_px - 80
+                and (best.total_frame - prev_latest.total_frame) <= 6
+            ):
+                self._pending_crossed_peak = True
+            if best.fill_px != prev_latest.fill_px:
+                self._pending_distinct_px += 1
             self._pending_latest = best
+            self._pending_rising = best.rising
         else:
             # Non-monotonic drop inside pending branch -> restart
             self._pending_start_frame = best.total_frame
             self._pending_latest = best
             self._pending_rising = best.rising
+            self._pending_distinct_px = 1
+            self._pending_crossed_peak = False
 
-        if self.net_advance >= self.confirm_advance:
+        # Reliable-node fast confirmation (always requires genuine non-static motion):
+        # 1. Cross-peak landmark (ARMED -> FALLING) with >=2 frames of distinct motion
+        # 2. Clean rapid falling ramp (~18.5px/frame) with >=3 frames of distinct motion
+        # 3. White-bar cross-verified rising trajectory (within +-3f of hint_frame & >=3 distinct frames)
+        # 4. General unverified re-anchor: full CONFIRM_ADVANCE (8 frames)
+        fast_peak_lock = self._pending_crossed_peak and self.net_advance >= 2 and self._pending_distinct_px >= 2
+        fast_falling_lock = (
+            best.direction == Direction.FALLING
+            and self.net_advance >= 3
+            and self._pending_distinct_px >= 3
+        )
+        fast_hint_lock = (
+            hint_frame is not None
+            and abs(best.total_frame - hint_frame) <= 3
+            and self.net_advance >= 3
+            and self._pending_distinct_px >= 3
+        )
+
+        if self.net_advance >= self.confirm_advance or fast_peak_lock or fast_falling_lock or fast_hint_lock:
             self._commit(best)
             return SolverStepResult(
                 total_frame=self._anchor_frame,

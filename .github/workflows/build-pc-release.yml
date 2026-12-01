@@ -1,0 +1,101 @@
+name: Build PC Client Release (Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional existing/new tag name to attach artifacts to a GitHub Release (leave blank for artifact-only build)"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "v*"
+      - "pc-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-pc:
+    name: Build (windows-x64 PC)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify Tkinter availability
+        run: python -c "import tkinter; print('Tkinter OK:', tkinter.TkVersion)"
+
+      - name: Install build & runtime dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller numpy pillow pystray PyYAML
+
+      - name: Run unit tests
+        shell: bash
+        run: PYTHONPATH=src python -m unittest discover -s tests -v
+
+      - name: Build PC binary into dist/
+        run: python scripts/build_pc_dist.py
+
+      - name: Smoke-test packaged binary (Windows)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "dist/ark-dimo-costruler-pc.exe")) {
+            throw "Expected dist/ark-dimo-costruler-pc.exe not found"
+          }
+          $item = Get-Item "dist/ark-dimo-costruler-pc.exe"
+          Write-Host "Built Windows PC binary: $($item.FullName) ($([math]::Round($item.Length / 1MB, 2)) MB)"
+
+      - name: Upload distribution artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ark-dimo-costruler-pc-windows
+          path: dist/ark-dimo-costruler-pc.exe
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release (PC)
+    needs: build-pc
+    if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        working-directory: release-assets
+        run: |
+          sha256sum ark-dimo-costruler-pc.exe > SHA256SUMS-pc.txt
+          cat SHA256SUMS-pc.txt
+
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" \
+              release-assets/ark-dimo-costruler-pc.exe \
+              release-assets/SHA256SUMS-pc.txt \
+              --clobber
+          else
+            gh release create "$TAG_NAME" \
+              release-assets/ark-dimo-costruler-pc.exe \
+              release-assets/SHA256SUMS-pc.txt \
+              --title "$TAG_NAME" \
+              --generate-notes
+          fi

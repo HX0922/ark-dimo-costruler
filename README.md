@@ -1,6 +1,6 @@
 # ark-dimo-costruler
 
-复刻《明日方舟》危机合约（涤墨作战 7 人 920 等极限帧操作）**印章费用尺**基础设施，采用「统一识别核心 + 可插拔捕获/配置适配层」架构，原生同时支持 **Android 模拟器分支** 与 **官方 PC 客户端分支**，并兼容 [`ZeroAd-06/ArknightsCostBarRuler`](https://github.com/ZeroAd-06/ArknightsCostBarRuler) 的本地 API v2 (`127.0.0.1:2606`) 与打轴 JSON 格式。
+在 [`ZeroAd-06/ArknightsCostBarRuler`](https://github.com/ZeroAd-06/ArknightsCostBarRuler) 的基础上进行《明日方舟》危机合约（涤墨作战等高难极限帧操作）**印章费用尺**定制，采用「统一识别核心 + 可插拔捕获/配置适配层」架构，原生同时支持 **Android 模拟器分支** 与 **官方 PC 客户端分支**，并提供适用 **macOS** 的分发，同时兼容 `ArknightsCostBarRuler` 的本地 API v2 (`127.0.0.1:2606`) 与打轴 JSON 格式。
 
 ## 架构概览
 
@@ -50,6 +50,9 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 
 ## Windows 真机接入后续步骤
 
-1. 安装完整 Windows 依赖：`pip install -e ".[all]"`。
-2. **PC 分支**：保持游戏客户端 2560×1440（窗口化或无边框全屏），使用 `--profile pc_1440p --backend wgc`（或 `bitblt`），先抓单帧校准 `configs/profiles/pc_1440p.yaml` 中的 `seal_bar_roi`，再运行 `calibrate` 生成本机 LUT。
-3. **Emulator 分支**：模拟器设置为 2560×1440，在 `capture/emulator/mumu.py` / `ldplayer.py` 中对接本机 DLL 路径后使用 `--profile emulator_1440p --backend mumu`（或先用 `adb` 校验 ROI）。
+1. **PC 官方端一键启动（优先推荐 2560×1440）**：
+   - 双击 `launch_pc_ruler.bat`（默认启动 `pc_1440p` 悬浮窗 + API v2 `2606`，纯标准库 Tkinter + `ctypes` `PrintWindow` 零额外依赖；传 `--profile auto` 自动识别 2K/1080p，传 `--profile pc_1080p` 强制 1080p）。
+   - 命令行校验 2K/1080p ROI：`PYTHONPATH=src python -m ark_costruler probe-roi --profile pc_1440p --backend bitblt`。
+   - 打包单文件 PC 可执行程序：`python scripts/build_pc_dist.py`（产出 `dist/ark-dimo-costruler-pc.exe`）。
+2. **Emulator 模拟器端一键启动（推荐 MuMu 12 2560×1440）**：
+   - 双击 `launch_mumu_ruler.bat` 或运行 `python scripts/build_emulator_dist.py`（产出 `dist/ark-dimo-costruler-emulator.exe`）。

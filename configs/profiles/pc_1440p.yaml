@@ -1,51 +1,65 @@
-# 2K (2560x1440) Arknights Official PC Client profile
-# Requires DPI-aware client-area capture (windowed 2560x1440 or borderless fullscreen 2560x1440).
+# 2K (2560x1440) Arknights Official PC Client profile (recommended PC resolution)
+# Derived via exact 4/3 Unity CanvasScaler (1920x1080 -> 2560x1440) from empirically
+# measured live Arknights.exe (UnityWndClass) PC 1080p coordinates (ui_scaler=0.9 default).
+# Run `ark-costruler probe-roi --profile pc_1440p --backend bitblt` on a 2K PC client to verify
+# or adjust if your in-game UI scaling differs.
 name: pc_1440p
 platform: pc
-description: "2K (2560x1440) official PC client profile using client-area WGC/DXGI or BitBlt capture."
+description: "2K (2560x1440) official PC client profile (4/3-scaled from empirical PC client layout)."
 
 native_resolution:
   width: 2560
   height: 1440
 
-# PC client HUD margins may differ slightly from Android emulator aspect padding;
-# verify ROI alignment and run `ark-costruler calibrate` on the target machine.
+# Scaled 4/3 from live PC 1080p (x=587..1336, y=98..106, full=750px):
+# - Seal orange bar fills y=131..142 (center y=137), track x=782..1781 (1000px exact)
 seal_bar_roi:
-  x: 726
-  y: 26
-  width: 1112
-  height: 6
+  x: 782
+  y: 131
+  width: 1004   # Covers 1000px full bar + 4px margin before right border.
+  height: 12
 
+# Scaled 4/3 from live PC 1080p (x=1758..1919, y=838..842, width=162px):
+# - White DP bar sits at y=1117..1123 (center y=1120), x=2344..2559 (216px exact)
 cost_bar_roi:
-  x: 2230
-  y: 1098
-  width: 310
-  height: 8
+  x: 2344
+  y: 1117
+  width: 216
+  height: 7
 
+# Top-right play/pause button icon region
 pause_indicator_roi:
-  x: 2340
-  y: 42
-  width: 64
-  height: 64
+  x: 2373
+  y: 53
+  width: 133
+  height: 93
 
+# Top-center battle HUD bar (orange ENEMY target icon)
 battle_indicator_roi:
-  x: 1160
-  y: 16
-  width: 240
-  height: 44
+  x: 993
+  y: 27
+  width: 533
+  height: 53
 
 lut:
-  native_full_px: 1108
-  entry_offset: 541
+  # Unity CanvasScaler 4/3 scaling of PC 1080p (750px -> 1000.0px):
+  # - Rising: 1140 frames (38.000s, oc=0..1140), Falling: 60 frames (2.000s, oc=1141..1199)
+  # - raw_right(oc) = max(0, round(1000.0 * p(oc) - 2.0)), battle entry at oc=540 (18.000s)
+  native_full_px: 1000
+  entry_offset: 540
   period_frames: 1200
+  rise_frames: 1140
+  peak_frames: 0
+  nominal_bar_width: 1000.0
+  nominal_bar_offset: 2.0
   local_lut_path: "data/local_luts/pc_1440p.json"
 
 solver:
   fill_gap_tol: 12
   scan_pad: 2
-  armed_threshold_px: 930
-  fall_drop_px: 16
-  near_empty_px: 26
+  armed_threshold_px: 840     # ~84% of 1000px
+  fall_drop_px: 14
+  near_empty_px: 22
   confirm_advance: 8
 
 capture:
@@ -57,4 +71,4 @@ capture:
   process_names:
     - "Arknights.exe"
   crop_client_area: true
-  ui_scaler: 1.0              # Matches Arknights PC client "UI比例缩放" (0.0..1.0)
+  ui_scaler: 0.9              # Official PC client default ~90% HUD scale vs mobile/emulator

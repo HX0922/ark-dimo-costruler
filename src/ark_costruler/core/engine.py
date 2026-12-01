@@ -49,15 +49,29 @@ class RulerEngine:
 
         loaded_lut: SealBarLUT | None = None
         if auto_load_local_lut:
-            repo_root = Path(__file__).resolve().parents[3]
+            import sys
+
+            search_roots: list[Path] = []
+            meipass = getattr(sys, "_MEIPASS", None)
+            if meipass:
+                search_roots.append(Path(meipass))
+            if getattr(sys, "frozen", False):
+                search_roots.append(Path(sys.executable).resolve().parent)
+            search_roots.append(Path(__file__).resolve().parents[3])
+
             for raw_path in (profile.lut.local_lut_path, profile.lut.builtin_lut_path):
                 if not raw_path:
                     continue
                 candidate = Path(raw_path)
-                if not candidate.is_file():
-                    candidate = repo_root / raw_path
                 if candidate.is_file():
                     loaded_lut = SealBarLUT.load(candidate)
+                    break
+                for root in search_roots:
+                    alt = root / raw_path
+                    if alt.is_file():
+                        loaded_lut = SealBarLUT.load(alt)
+                        break
+                if loaded_lut is not None:
                     break
 
         self.clock = clock or OrangeClock(profile, lut=loaded_lut)

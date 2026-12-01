@@ -1,41 +1,57 @@
 # 2K (2560x1440) Android Emulator profile (recommended native resolution)
+# ROI coordinates empirically measured on live MuMu Player 12 (YXArkNights-12.0, 2560x1440).
 name: emulator_1440p
 platform: emulator
-description: "2K (2560x1440) Android emulator profile with ~3% pixel quantization ambiguity."
+description: "2K (2560x1440) Android emulator profile with empirically verified MuMu 12 ROIs (~3% quantization ambiguity)."
 
 native_resolution:
   width: 2560
   height: 1440
 
-# Provisional ROI coordinates in native game-viewport pixels; refine with on-device calibration.
+# Measured on live MuMu 12 (2560x1440):
+# - Seal orange bar fills y=145..158 (center y=152), track x=728..1835 (1108px exact)
+# - Paused orange RGB=(126, 41, 8), cursor 4px grey (127, 127, 127)
 seal_bar_roi:
-  x: 726
-  y: 26
-  width: 1112   # Covers ~1108px full bar plus margin; clamping uses LUT full_px, not ROI width.
-  height: 6
+  x: 728
+  y: 145
+  width: 1112   # Covers 1108px full bar + 4px margin (stops before right border at x=1840).
+  height: 14
 
+# Measured on live MuMu 12 (2560x1440):
+# - White DP bar sits at y=1081..1089 (center y=1085), x=2319..2559 (241px)
 cost_bar_roi:
-  x: 2230
-  y: 1098
-  width: 310
-  height: 8
+  x: 2319
+  y: 1081
+  width: 241
+  height: 9
 
+# Top-right play/pause button icon region (white icon spans x=2382..2448, y=79..134)
 pause_indicator_roi:
-  x: 2340
-  y: 42
-  width: 64
-  height: 64
+  x: 2350
+  y: 55
+  width: 140
+  height: 100
 
+# Top-center battle HUD bar (orange ENEMY target icon spans x=967..1061, y=32..100)
 battle_indicator_roi:
-  x: 1160
-  y: 16
-  width: 240
-  height: 44
+  x: 950
+  y: 50
+  width: 600
+  height: 40
 
 lut:
-  native_full_px: 1108
-  entry_offset: 541
+  # Empirically calibrated on live MuMu 12 (2560x1440) with 0 / 1,155 pixel error across
+  # fresh battle entry (149f) and full multi-cycle run (1,006f):
+  # - Unity 1080p reference bar = 832px -> 2K physical width = 832 * 4/3 = 1109.333333px
+  # - Rising: 1140 frames (38.000s, oc=0..1140), Falling: 60 frames (2.000s, oc=1141..1199)
+  # - raw_right(oc) = max(0, round(1109.333333 * p(oc) - 2.0)), battle entry at oc=540 (18.000s)
+  native_full_px: 1109
+  entry_offset: 540
   period_frames: 1200
+  rise_frames: 1140
+  peak_frames: 0
+  nominal_bar_width: 1109.333333
+  nominal_bar_offset: 2.0
   local_lut_path: "data/local_luts/emulator_1440p.json"
 
 solver:
@@ -48,4 +64,4 @@ solver:
 
 capture:
   preferred_backends: ["mumu", "ldplayer", "adb"]
-  target_hz: 60.0
+  target_hz: 90.0

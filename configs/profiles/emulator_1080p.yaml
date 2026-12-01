@@ -1,42 +1,51 @@
 # 1080p (1920x1080) Android Emulator profile
 # Warning: At 1080p, ~37% of pixels map to >=2 logic frames and peak stalls for 2 frames.
 # Use 2K (emulator_1440p) whenever frame-perfect timing is required.
+# ROI coordinates scaled 0.75x from empirically measured MuMu 12 2560x1440 layout.
 name: emulator_1080p
 platform: emulator
-description: "1080p (1920x1080) Android emulator profile (higher quantization ambiguity than 2K)."
+description: "1080p (1920x1080) Android emulator profile (scaled from verified 2K MuMu 12 ROIs)."
 
 native_resolution:
   width: 1920
   height: 1080
 
+# Scaled 0.75x from MuMu 12 2K (x=728, y=145..158, full=1108px -> x=546, y=109..118, full=831px)
 seal_bar_roi:
-  x: 544
-  y: 20
-  width: 835    # Covers ~831px full bar plus margin.
-  height: 5
+  x: 546
+  y: 109
+  width: 834    # Covers ~831px full bar plus 3px margin.
+  height: 10
 
+# Scaled 0.75x from MuMu 12 2K (x=2319, y=1081..1089, width=241 -> x=1739, y=811..817, width=181)
 cost_bar_roi:
-  x: 1672
-  y: 824
-  width: 232
-  height: 6
+  x: 1739
+  y: 811
+  width: 181
+  height: 7
 
+# Top-right play/pause button icon region
 pause_indicator_roi:
-  x: 1755
-  y: 32
-  width: 48
-  height: 48
+  x: 1762
+  y: 41
+  width: 105
+  height: 75
 
+# Top-center battle HUD bar (orange ENEMY target icon)
 battle_indicator_roi:
-  x: 870
-  y: 12
-  width: 180
-  height: 33
+  x: 712
+  y: 38
+  width: 450
+  height: 30
 
 lut:
-  native_full_px: 831
-  entry_offset: 541
+  native_full_px: 832
+  entry_offset: 540
   period_frames: 1200
+  rise_frames: 1140
+  peak_frames: 0
+  nominal_bar_width: 832.0
+  nominal_bar_offset: 1.5
   local_lut_path: "data/local_luts/emulator_1080p.json"
 
 solver:
@@ -49,4 +58,4 @@ solver:
 
 capture:
   preferred_backends: ["mumu", "ldplayer", "adb"]
-  target_hz: 60.0
+  target_hz: 90.0

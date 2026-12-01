@@ -107,6 +107,90 @@ class TestPc1080pEmpiricalCalibration(unittest.TestCase):
             )
             self.assertEqual(rc, 0)
 
+    def test_pc_1440p_profile_unity_4_3_model_and_cli_pc_hud_parser(self) -> None:
+        from unittest.mock import patch
+
+        from ark_costruler.capture.pc.window import PCWindowInfo
+        from ark_costruler.cli import _auto_select_pc_profile, build_parser
+        from ark_costruler.core.clock import OrangeClock
+        from ark_costruler.core.lut import nominal_fill_px_for_oc
+        from ark_costruler.types import Frame, Rect, Resolution
+
+        profile = resolve_profile("pc_1440p")
+        self.assertEqual(profile.native_resolution, Resolution(2560, 1440))
+        self.assertEqual(profile.lut.native_full_px, 1000)
+        self.assertEqual(profile.lut.nominal_bar_width, 1000.0)
+        self.assertEqual(profile.lut.rise_frames, 1140)
+        self.assertEqual(profile.lut.entry_offset, 540)
+        self.assertEqual(profile.seal_bar_roi, Rect(782, 131, 1004, 12))
+        self.assertEqual(profile.cost_bar_roi, Rect(2344, 1117, 216, 7))
+
+        # Drive OrangeClock across 1,250 frames on synthetic 2560x1440 PC frames (crossing peak & wrap)
+        clock = OrangeClock(profile)
+        orange = (252, 83, 17)
+        dark = (10, 10, 12)
+        white = (255, 255, 255)
+        prev_total = None
+        last_reading = None
+        for step in range(1250):
+            oc = (540 + step) % 1200
+            fill = nominal_fill_px_for_oc(
+                oc,
+                full_px=1000,
+                rise_frames=1140,
+                peak_frames=0,
+                bar_width=1000.0,
+                bar_offset=2.0,
+                scan_pad=2,
+            )
+            raw_fill = max(0, fill - 2) if fill >= 2 else 0
+            cb_fill = (step * 2) % 216
+
+            def _sampler(roi: Rect, rf: int = raw_fill, cf: int = cb_fill):
+                if roi == profile.seal_bar_roi:
+                    return [orange] * rf + [dark] * (roi.width - rf)
+                if roi == profile.cost_bar_roi:
+                    return [white] * cf + [dark] * (roi.width - cf)
+                if roi == profile.battle_indicator_roi:
+                    return [orange] * 50 + [dark] * (roi.width - 50)
+                return [dark] * roi.width
+
+            frame = Frame(
+                width=2560,
+                height=1440,
+                timestamp_s=step / 30.0,
+                pixel_format="callable",
+                row_sampler=_sampler,
+            )
+            r = clock.tick(frame)
+            if prev_total is not None and r.total_frame is not None:
+                self.assertGreaterEqual(r.total_frame, prev_total)
+            if r.total_frame is not None:
+                prev_total = r.total_frame
+            last_reading = r
+
+        assert last_reading is not None and last_reading.total_frame is not None
+        self.assertEqual(last_reading.cycle, 1)
+        self.assertAlmostEqual(last_reading.total_frame, 1249, delta=2)
+
+        # Verify pc-hud parser defaults to pc_1440p + auto backend + port 2606
+        parser = build_parser()
+        ns = parser.parse_args(["pc-hud"])
+        self.assertEqual(ns.profile, "pc_1440p")
+        self.assertEqual(ns.backend, "auto")
+        self.assertEqual(ns.api_port, 2606)
+
+        # Verify auto profile selection detects 2560x1440 vs 1920x1080 PC window
+        fake_2k = [PCWindowInfo(hwnd=1, title="明日方舟", pid=100, client_rect=Rect(0, 0, 2560, 1440), class_name="UnityWndClass")]
+        fake_1080 = [PCWindowInfo(hwnd=2, title="明日方舟", pid=101, client_rect=Rect(0, 0, 1920, 1080), class_name="UnityWndClass")]
+        with patch("ark_costruler.cli.PCWindowLocator.find_windows", return_value=fake_2k):
+            self.assertEqual(_auto_select_pc_profile(requested_profile="auto"), "pc_1440p")
+        with patch("ark_costruler.cli.PCWindowLocator.find_windows", return_value=fake_1080):
+            self.assertEqual(_auto_select_pc_profile(requested_profile="auto"), "pc_1080p")
+
+        # Smoke-test probe-roi with pc_1440p replay
+        self.assertEqual(cli_main(["probe-roi", "--profile", "pc_1440p", "--backend", "replay"]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

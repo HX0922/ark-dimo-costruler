@@ -1,8 +1,10 @@
-"""Fallback DP cost-bar progress estimator used when seal bar is unavailable."""
+"""DP white cost-bar reader serving both non-native fallback and secondary frame-advance assist."""
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
+from statistics import median
 
 from ark_costruler.core.color import extract_row_rgb, is_costbar_white
 from ark_costruler.types import Frame, Rect
@@ -14,14 +16,22 @@ class CostBarReading:
     total_px: int
     ratio: float
     estimated_subframe: int
+    delta_px: int = 0
+    wrapped: bool = False
+    step_frames: int = 0
 
 
 class CostBarFallback:
-    """Fallback white-pixel DP bar reader (Technical Report Part I & §2.5).
+    """Bottom-right white DP bar reader (fallback + secondary assist for ``OrangeClock``).
 
-    Supports configurable frames-per-DP (e.g., 30 for normal, 60 for 50% DP-down,
-    120 for 75% DP-down, 240 for 87.5% DP-down) when the orange seal bar cannot
-    serve as master clock (non-native resolution or pre-entry).
+    Two roles:
+    1. **Fallback mode** (non-native resolution or pre-entry): estimates sub-frames from
+       white-bar ratio and full-to-empty wraps.
+    2. **Secondary criterion** (``observe_step``): while the orange seal bar is master,
+       tracks frame-by-frame white-bar pixel movement (and learns the live ``px_per_frame``
+       rate under normal / 2-debuff / 3-debuff / Closure 1/8-speed) so brief vacuums
+       (full-bar peak, empty trough, quantization plateaus, transient occlusions) still
+       advance monotonically frame-by-frame until the master seal bar verifies & overwrites.
     """
 
     def __init__(self, cost_bar_roi: Rect, *, frames_per_dp: int = 30) -> None:
@@ -29,27 +39,58 @@ class CostBarFallback:
         self.frames_per_dp = max(1, frames_per_dp)
         self._dp_wraps: int = 0
         self._last_ratio: float | None = None
+        self._last_white_px: int | None = None
+        self._px_per_frame_samples: deque[float] = deque(maxlen=24)
 
     def reset(self) -> None:
         self._dp_wraps = 0
         self._last_ratio = None
+        self._last_white_px = None
+        self._px_per_frame_samples.clear()
 
-    def read(self, frame: Frame) -> CostBarReading:
+    @property
+    def estimated_px_per_frame(self) -> float | None:
+        if len(self._px_per_frame_samples) < 3:
+            return None
+        return float(median(self._px_per_frame_samples))
+
+    def _measure_white_px(self, frame: Frame) -> tuple[int, int]:
         row = extract_row_rgb(frame, self.cost_bar_roi)
         total_px = len(row)
         if total_px == 0:
-            return CostBarReading(white_px=0, total_px=0, ratio=0.0, estimated_subframe=0)
+            return 0, 0
 
-        # Find rightmost contiguous white bar front edge
+        # Measure contiguous white bar anchored near the left edge (x=0..3) so stray
+        # white HUD sparkles on the right cannot spoof a progress jump.
         white_px = 0
+        seen_white = False
+        gap = 0
         for idx, px in enumerate(row):
             if is_costbar_white(px):
+                if not seen_white and idx > 4:
+                    break
+                seen_white = True
+                gap = 0
                 white_px = idx + 1
+            elif seen_white:
+                gap += 1
+                if gap >= 3:
+                    break
+        return white_px, total_px
+
+    def read(self, frame: Frame) -> CostBarReading:
+        """Fallback absolute sub-frame estimate when seal bar is not master."""
+        white_px, total_px = self._measure_white_px(frame)
+        if total_px == 0:
+            return CostBarReading(white_px=0, total_px=0, ratio=0.0, estimated_subframe=0)
 
         ratio = white_px / total_px
+        wrapped = False
         if self._last_ratio is not None and self._last_ratio > 0.75 and ratio < 0.25:
             self._dp_wraps += 1
+            wrapped = True
         self._last_ratio = ratio
+        self._last_white_px = white_px
 
         subframe = int(round(ratio * self.frames_per_dp))
         total_est = self._dp_wraps * self.frames_per_dp + subframe
@@ -58,4 +99,71 @@ class CostBarFallback:
             total_px=total_px,
             ratio=ratio,
             estimated_subframe=total_est,
+            wrapped=wrapped,
+        )
+
+    def observe_step(
+        self,
+        frame: Frame,
+        *,
+        master_committed_delta: int = 0,
+    ) -> CostBarReading:
+        """Observe one tick of the white DP bar as a secondary frame-advance criterion.
+
+        Returns a ``CostBarReading`` whose ``step_frames`` is > 0 only when the white bar
+        shows a clean, physically plausible forward advance (or full->empty wrap).
+        """
+        white_px, total_px = self._measure_white_px(frame)
+        if total_px == 0:
+            return CostBarReading(white_px=0, total_px=0, ratio=0.0, estimated_subframe=0)
+
+        ratio = white_px / total_px
+        prev_px = self._last_white_px
+        self._last_white_px = white_px
+        self._last_ratio = ratio
+
+        if prev_px is None:
+            return CostBarReading(
+                white_px=white_px,
+                total_px=total_px,
+                ratio=ratio,
+                estimated_subframe=int(round(ratio * self.frames_per_dp)),
+            )
+
+        delta_px = white_px - prev_px
+        wrapped = prev_px >= int(total_px * 0.80) and white_px <= int(total_px * 0.20)
+        if wrapped:
+            self._dp_wraps += 1
+
+        # Learn live white-bar px/frame rate whenever master seal bar commits a clean step
+        raw_cap = max(14, int(total_px * 0.14))
+        if master_committed_delta > 0 and not wrapped and 0 < delta_px <= raw_cap:
+            rate = delta_px / master_committed_delta
+            if 0.25 <= rate <= raw_cap:
+                self._px_per_frame_samples.append(rate)
+
+        step_frames = 0
+        if wrapped:
+            step_frames = 1
+        elif delta_px > 0:
+            est_rate = self.estimated_px_per_frame
+            max_step = (
+                max(4, int(round(est_rate * 3.0)))
+                if est_rate is not None
+                else raw_cap
+            )
+            if delta_px <= max_step:
+                if est_rate is not None and est_rate >= 1.5 and delta_px >= est_rate * 1.75:
+                    step_frames = min(3, int(round(delta_px / est_rate)))
+                else:
+                    step_frames = 1
+
+        return CostBarReading(
+            white_px=white_px,
+            total_px=total_px,
+            ratio=ratio,
+            estimated_subframe=self._dp_wraps * self.frames_per_dp + int(round(ratio * self.frames_per_dp)),
+            delta_px=delta_px,
+            wrapped=wrapped,
+            step_frames=step_frames,
         )

@@ -42,7 +42,7 @@ class TestProfilesAndBackends(unittest.TestCase):
         self.assertEqual(emu.platform, PlatformKind.EMULATOR)
         self.assertEqual(pc.platform, PlatformKind.PC)
         self.assertEqual(pc.native_resolution, Resolution(2560, 1440))
-        self.assertEqual(pc.capture.ui_scaler, 1.0)
+        self.assertEqual(pc.capture.ui_scaler, 0.9)
 
     def test_registry_registers_emulator_pc_and_replay_backends(self) -> None:
         reg = list_registered_backends()

@@ -6,6 +6,7 @@ from typing import Any
 
 from ark_costruler import __version__
 from ark_costruler.compat.timeline import (
+    frames_to_game_sec_frame,
     frames_to_game_timecode,
     frames_to_timecode,
     timecode_to_frames,
@@ -89,6 +90,8 @@ def build_api_v2_snapshot(
             ],
             "sealClock": {
                 "source": ClockSource.IDLE.value,
+                "gameTime": frames_to_game_sec_frame(None),
+                "isFlaky": False,
                 "oc": None,
                 "cycle": 0,
                 "direction": "rising",
@@ -146,6 +149,9 @@ def build_api_v2_snapshot(
         ],
         "sealClock": {
             "source": reading.source.value,
+            "gameTime": frames_to_game_sec_frame(total_elapsed, display_mode=display_mode),
+            "gameTimecode": frames_to_game_timecode(total_elapsed),
+            "isFlaky": reading.is_flaky,
             "oc": reading.oc,
             "cycle": reading.cycle,
             "direction": reading.direction.value,
@@ -154,7 +160,6 @@ def build_api_v2_snapshot(
             "subframeOffset": reading.subframe_offset,
             "costbarPx": reading.costbar_px,
             "fusionUsed": reading.fusion_used,
-            "gameTime": frames_to_game_timecode(total_elapsed),
             "calibratedLut": snap.calibrated_lut,
             "note": reading.note,
         },

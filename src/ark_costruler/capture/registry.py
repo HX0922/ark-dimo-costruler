@@ -8,6 +8,7 @@ from ark_costruler.capture.base import CaptureBackend, CaptureError
 from ark_costruler.capture.emulator import (
     AdbCaptureBackend,
     LDPlayerCaptureBackend,
+    MaaAdbCaptureBackend,
     MuMuCaptureBackend,
 )
 from ark_costruler.capture.pc import BitBltCaptureBackend, WgcCaptureBackend
@@ -17,6 +18,7 @@ from ark_costruler.types import PlatformKind, TargetInfo
 
 BACKEND_CLASSES: dict[str, type[CaptureBackend]] = {
     "mumu": MuMuCaptureBackend,
+    "maa": MaaAdbCaptureBackend,
     "ldplayer": LDPlayerCaptureBackend,
     "adb": AdbCaptureBackend,
     "wgc": WgcCaptureBackend,

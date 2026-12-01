@@ -10,20 +10,22 @@ from ark_costruler.types import Frame, PixelRow, RGBPixel, Rect
 def is_orange(pixel: RGBPixel) -> bool:
     """Return True if an RGB pixel matches the Arknights seal-bar warm orange color.
 
-    Leaves headroom for darkened frames during 0.2x bullet-time pause:
-    warm hue with R significantly above G and B, and low B component.
+    Uses brightness-invariant chroma ratios (``b / r`` and ``(r - b) / r``) so that
+    anti-aliased front-edge pixels keep the exact same classification across 1x running
+    (R≈252), 0.2x detail veil (R≈185), and 50%-dimmed PAUSE (R≈126), preventing ±1px
+    edge flicker on rapid pause/unpause 33ms frame-stepping.
     """
     r, g, b = pixel
-    if r < 95:
+    if r < 90:
         return False
-    if b > 95:
+    if b > int(r * 0.38):
         return False
-    if (r - b) < 60:
+    if (r - b) < max(50, int(r * 0.48)):
         return False
-    if r <= g + 15:
+    if r <= g + max(15, int(r * 0.16)):
         return False
-    # Typical seal orange has G around 30%-78% of R (excludes pure red and bright yellow-white).
-    if g < int(r * 0.22) or g > int(r * 0.82):
+    # Typical seal orange has G around 22%-78% of R (excludes pure red and bright yellow-white).
+    if g < int(r * 0.22) or g > int(r * 0.78):
         return False
     return True
 
