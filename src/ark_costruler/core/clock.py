@@ -62,6 +62,10 @@ class OrangeClock:
         self._seen_valid_fill_this_battle: bool = False
         self._was_in_battle: bool = False
         self._last_timestamp_s: float | None = None
+        self._last_master_frame: int | None = None
+        self._secondary_assist_frames: int = 0
+        self._plateau_assist_frames: int = 0
+        self._flaky: bool = False
 
     def reset_battle(self) -> None:
         """Reset per-battle timing state while keeping the active LUT."""
@@ -71,6 +75,10 @@ class OrangeClock:
         self._seen_valid_fill_this_battle = False
         self._was_in_battle = False
         self._last_timestamp_s = None
+        self._last_master_frame = None
+        self._secondary_assist_frames = 0
+        self._plateau_assist_frames = 0
+        self._flaky = False
 
     def install_lut(self, lut: SealBarLUT) -> None:
         """Hot-swap LUT (e.g. immediately after on-device self-calibration)."""
@@ -143,26 +151,123 @@ class OrangeClock:
             )
 
         if not candidates:
-            # Transient full occlusion: hold latest_frame, never flicker back to costbar.
+            # Handle natural 1-frame empty trough at end of FALLING seamlessly;
+            # while master red bar has no candidates (trough vacuum or transient occlusion),
+            # consult the bottom-right white DP bar as secondary criterion (unpaused only).
             step = self.solver.observe((), is_paused=state.is_paused, hz=hz)
+            master_delta = 0
+            if step.committed and step.total_frame is not None and not step.frozen:
+                if self._last_master_frame is not None:
+                    master_delta = max(0, step.total_frame - self._last_master_frame)
+                self._last_master_frame = step.total_frame
+                self.latest_frame = step.total_frame
+                self._secondary_assist_frames = 0
+                self._plateau_assist_frames = 0
+                self._flaky = False
+
+            cb = self.costbar.observe_step(frame, master_committed_delta=master_delta)
+            source = ClockSource.ORANGE_FROZEN if step.frozen else ClockSource.ORANGE_SEAL
+            note = "transient_full_occlusion" if step.frozen else step.note
+
+            if (
+                not step.committed
+                and not state.is_paused
+                and self.latest_frame is not None
+                and cb.step_frames > 0
+            ):
+                self.latest_frame += cb.step_frames
+                self._secondary_assist_frames += cb.step_frames
+                if step.frozen:
+                    self._flaky = True
+                    note = "costbar_assist_occlusion"
+                else:
+                    note = "costbar_assist_trough"
+
             return ClockReading(
                 total_frame=self.latest_frame,
-                source=ClockSource.ORANGE_FROZEN,
+                source=source,
                 oc=step.oc,
                 cycle=step.cycle,
                 direction=step.direction,
                 is_paused=state.is_paused,
                 in_battle=True,
+                is_flaky=self._flaky,
                 candidates_px=(),
-                selected_px=None,
+                selected_px=step.selected_px,
                 net_advance=step.net_advance,
                 ticks_since_sync=step.ticks_since_sync,
-                note="transient_full_occlusion",
+                note=note,
             )
 
         step = self.solver.observe(candidates, is_paused=state.is_paused, hz=hz)
-        if step.total_frame is not None:
-            self.latest_frame = step.total_frame
+        if (
+            step.note == "initial_lock"
+            and step.oc is not None
+            and step.cycle == 0
+            and step.oc < self.lut.entry_offset - 60
+        ):
+            # Attached mid-battle after the first cycle wrap (fresh stages always start at entry_offset)
+            self.solver.fsm.cycle = 1
+            step_total = self.lut.period_frames + step.oc - self.lut.entry_offset
+            self.solver._anchor_frame = step_total
+            self._last_master_frame = step_total
+            self.latest_frame = step_total
+            self._secondary_assist_frames = 0
+            self._plateau_assist_frames = 0
+            self.costbar.observe_step(frame)
+            return ClockReading(
+                total_frame=self.latest_frame,
+                source=ClockSource.ORANGE_SEAL,
+                oc=step.oc,
+                cycle=1,
+                direction=step.direction,
+                is_paused=state.is_paused,
+                in_battle=True,
+                candidates_px=tuple(candidates),
+                selected_px=step.selected_px,
+                net_advance=step.net_advance,
+                ticks_since_sync=step.ticks_since_sync,
+                note="initial_lock_midbattle_cycle1",
+            )
+
+        note = step.note
+        if step.committed and step.total_frame is not None and not step.frozen:
+            # Master orange seal bar is reliable again: verify & overwrite latest_frame!
+            master_delta = (
+                max(0, step.total_frame - self._last_master_frame)
+                if self._last_master_frame is not None
+                else 0
+            )
+            self._last_master_frame = step.total_frame
+            if self.latest_frame is None or step.total_frame >= self.latest_frame:
+                self.latest_frame = step.total_frame
+            elif self.latest_frame - step.total_frame > 2:
+                # Significant secondary drift over a long occlusion: force-correct to master truth
+                self.latest_frame = step.total_frame
+            self._flaky = False
+            self._secondary_assist_frames = 0
+            self._plateau_assist_frames = 0
+            self.costbar.observe_step(frame, master_committed_delta=master_delta)
+        else:
+            cb = self.costbar.observe_step(frame)
+            if not state.is_paused and self.latest_frame is not None and cb.step_frames > 0:
+                if step.frozen:
+                    # Master occluded or reanchor_pending without strong lock: bridge with white DP bar & mark Flaky
+                    self.latest_frame += cb.step_frames
+                    self._secondary_assist_frames += cb.step_frames
+                    self._flaky = True
+                    note = "costbar_assist_occlusion"
+                elif step.note == "unpaused_zero_delta_hold":
+                    near_peak = (
+                        step.selected_px is not None
+                        and step.selected_px >= self.lut.full_px - 2
+                    )
+                    if near_peak or self._plateau_assist_frames < 1:
+                        self.latest_frame += cb.step_frames
+                        self._secondary_assist_frames += cb.step_frames
+                        if not near_peak:
+                            self._plateau_assist_frames += cb.step_frames
+                        note = "costbar_assist_peak" if near_peak else "costbar_assist_plateau"
 
         source = ClockSource.ORANGE_FROZEN if step.frozen else ClockSource.ORANGE_SEAL
         return ClockReading(
@@ -173,9 +278,10 @@ class OrangeClock:
             direction=step.direction,
             is_paused=state.is_paused,
             in_battle=True,
+            is_flaky=self._flaky,
             candidates_px=tuple(candidates),
             selected_px=step.selected_px,
             net_advance=step.net_advance,
             ticks_since_sync=step.ticks_since_sync,
-            note=step.note,
+            note=note,
         )

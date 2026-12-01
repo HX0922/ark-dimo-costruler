@@ -4,13 +4,31 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+import sys
 from typing import Any
 
-import yaml
+try:
+    import yaml as _yaml
+except ImportError:  # pragma: no cover - optional dependency fallback
+    _yaml = None
 
 from ark_costruler.types import PlatformKind, Rect, Resolution
 
-DEFAULT_PROFILES_DIR = Path(__file__).resolve().parents[2] / "configs" / "profiles"
+
+def _resolve_default_profiles_dir() -> Path:
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        bundled = Path(meipass) / "configs" / "profiles"
+        if bundled.is_dir():
+            return bundled
+    if getattr(sys, "frozen", False):
+        sibling = Path(sys.executable).resolve().parent / "configs" / "profiles"
+        if sibling.is_dir():
+            return sibling
+    return Path(__file__).resolve().parents[2] / "configs" / "profiles"
+
+
+DEFAULT_PROFILES_DIR = _resolve_default_profiles_dir()
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,10 +92,93 @@ def _parse_rect(data: dict[str, Any]) -> Rect:
     )
 
 
+def _strip_yaml_comment(line: str) -> str:
+    """Strip inline ``#`` comments outside single/double-quoted strings."""
+    in_quote: str | None = None
+    for idx, ch in enumerate(line):
+        if ch in ("'", '"') and (idx == 0 or line[idx - 1] != "\\"):
+            if in_quote is None:
+                in_quote = ch
+            elif in_quote == ch:
+                in_quote = None
+        elif ch == "#" and in_quote is None:
+            return line[:idx]
+    return line
+
+
+def _parse_yaml_scalar(raw: str) -> Any:
+    text = raw.strip()
+    if not text:
+        return ""
+    if (text.startswith('"') and text.endswith('"')) or (text.startswith("'") and text.endswith("'")):
+        return text[1:-1]
+    if text.startswith("[") and text.endswith("]"):
+        inner = text[1:-1].strip()
+        if not inner:
+            return []
+        return [_parse_yaml_scalar(part) for part in inner.split(",")]
+    lower = text.lower()
+    if lower == "true":
+        return True
+    if lower == "false":
+        return False
+    if lower in ("null", "~"):
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        pass
+    try:
+        return float(text)
+    except ValueError:
+        return text
+
+
+def _load_simple_yaml(text: str) -> dict[str, Any]:
+    """Minimal stdlib YAML parser for flat/nested profile configs when PyYAML is absent."""
+    cleaned: list[tuple[int, str]] = []
+    for raw_line in text.splitlines():
+        body = _strip_yaml_comment(raw_line).rstrip()
+        if not body.strip():
+            continue
+        indent = len(body) - len(body.lstrip(" "))
+        cleaned.append((indent, body.lstrip(" ")))
+
+    root: dict[str, Any] = {}
+    stack: list[tuple[int, Any]] = [(-1, root)]
+
+    for idx, (indent, content) in enumerate(cleaned):
+        while len(stack) > 1 and indent <= stack[-1][0]:
+            stack.pop()
+        container = stack[-1][1]
+
+        if content.startswith("- "):
+            if not isinstance(container, list):
+                raise ValueError(f"Unexpected YAML list item: {content}")
+            container.append(_parse_yaml_scalar(content[2:]))
+            continue
+
+        if ":" not in content:
+            raise ValueError(f"Invalid YAML line: {content}")
+        key, rest = content.split(":", 1)
+        key = key.strip()
+        val_str = rest.strip()
+        if val_str:
+            container[key] = _parse_yaml_scalar(val_str)
+        else:
+            next_is_list = idx + 1 < len(cleaned) and cleaned[idx + 1][0] > indent and cleaned[idx + 1][1].startswith("- ")
+            child: Any = [] if next_is_list else {}
+            container[key] = child
+            stack.append((indent, child))
+
+    return root
+
+
 def load_profile(path: str | Path) -> ProfileConfig:
     """Load a platform profile from a YAML file."""
     file_path = Path(path)
-    raw = yaml.safe_load(file_path.read_text(encoding="utf-8"))
+    text = file_path.read_text(encoding="utf-8")
+    raw = _yaml.safe_load(text) if _yaml is not None else _load_simple_yaml(text)
     if not isinstance(raw, dict):
         raise ValueError(f"Invalid profile YAML: {file_path}")
 

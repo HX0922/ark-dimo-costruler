@@ -17,9 +17,15 @@ venv/
 .coverage
 htmlcov/
 
+# Packaging artifacts
+build/
+dist/
+*.spec
+
 # Local calibration & runtime captures
 data/local_luts/
 data/captures/
+data/ui_state.json
 *.log
 
 # IDE / OS

@@ -24,8 +24,36 @@ def is_pyside6_available() -> bool:
         return False
 
 
-def launch_overlay(engine: RulerEngine, *, refresh_hz: float = 60.0) -> int:
-    """Launch the PySide6 always-on-top transparent overlay driving ``engine``."""
+def launch_overlay(
+    engine: RulerEngine,
+    *,
+    refresh_hz: float = 60.0,
+    toolkit: str = "auto",
+    api_port: int = 0,
+    follow_mumu: bool = False,
+    auto_reconnect: bool = True,
+) -> int:
+    """Launch the always-on-top floating HUD overlay driving ``engine``.
+
+    Supports both PySide6 (``toolkit="qt"``) and zero-dependency standard-library
+    Tkinter (``toolkit="tk"``). With ``toolkit="auto"``, uses PySide6 when installed
+    and falls back seamlessly to the Windows DPI-aware Tkinter overlay.
+    """
+    choice = toolkit.lower()
+    if choice == "tk" or (choice == "auto" and not is_pyside6_available()):
+        from ark_costruler.ui.tk_overlay import is_tkinter_available, launch_tk_overlay
+
+        if is_tkinter_available():
+            return launch_tk_overlay(
+                engine,
+                refresh_hz=refresh_hz,
+                api_port=api_port,
+                follow_mumu=follow_mumu,
+                auto_reconnect=auto_reconnect,
+            )
+        if choice == "tk":
+            raise RuntimeError("Tkinter is not available in this Python installation.")
+
     try:
         from PySide6.QtCore import QPoint, Qt, QTimer
         from PySide6.QtGui import QAction, QFont
@@ -41,7 +69,7 @@ def launch_overlay(engine: RulerEngine, *, refresh_hz: float = 60.0) -> int:
         )
     except ImportError as exc:
         raise RuntimeError(
-            "PySide6 is not installed. Install UI dependencies via `pip install -e \".[ui]\"`."
+            "Neither PySide6 nor Tkinter is available. Install UI dependencies via `pip install -e \".[ui]\"`."
         ) from exc
 
     app = QApplication.instance() or QApplication(sys.argv)
@@ -94,7 +122,7 @@ def launch_overlay(engine: RulerEngine, *, refresh_hz: float = 60.0) -> int:
             hero_row = QHBoxLayout()
             hero_left = QVBoxLayout()
             hero_left.setSpacing(0)
-            self.timecode_label = QLabel("--:--:--")
+            self.timecode_label = QLabel("--秒--帧")
             self.timecode_label.setFont(QFont("Monospace", 22, QFont.Weight.Bold))
             self.frame_label = QLabel("F ----")
             self.frame_label.setStyleSheet("color: #94a3b8; font-size: 10px;")
@@ -206,13 +234,36 @@ def launch_overlay(engine: RulerEngine, *, refresh_hz: float = 60.0) -> int:
             self.cycle_total_label.setText(st.cycle_total_text)
             self.relative_label.setText(st.relative_text)
             self.cycle_meta_label.setText(st.cycle_meta_text)
-            self.badge_label.setText(st.badge_text)
+            if st.is_flaky:
+                self.panel.setStyleSheet(
+                    """
+                    QWidget#hudPanel {
+                        background-color: rgba(42, 12, 16, 236);
+                        border: 2px solid rgba(255, 59, 48, 255);
+                        border-radius: 6px;
+                    }
+                    QLabel { color: #eef6fb; }
+                    """
+                )
+            else:
+                self.panel.setStyleSheet(
+                    """
+                    QWidget#hudPanel {
+                        background-color: rgba(10, 14, 18, 224);
+                        border: 1px solid rgba(70, 196, 255, 110);
+                        border-radius: 6px;
+                    }
+                    QLabel { color: #eef6fb; }
+                    """
+                )
+            self.badge_label.setText("Flaky" if st.is_flaky else st.badge_text)
             self.badge_label.setStyleSheet(
                 f"font-weight: bold; font-size: 9px; padding: 1px 5px; "
-                f"border-radius: 3px; background-color: {st.badge_color}; color: #0a0e12;"
+                f"border-radius: 3px; background-color: {'#ff3b30' if st.is_flaky else st.badge_color}; "
+                f"color: {'#ffffff' if st.is_flaky else '#0a0e12'};"
             )
-            self.hairline.setFixedHeight(6 if st.cursor_blocked else 2)
-            self.hairline.setStyleSheet(f"background-color: {st.hairline_color}; border: none;")
+            self.hairline.setFixedHeight(6 if (st.cursor_blocked or st.is_flaky) else 2)
+            self.hairline.setStyleSheet(f"background-color: {'#ff3b30' if st.is_flaky else st.hairline_color}; border: none;")
             self.status_label.setText(st.status_line)
             self.btn_undo.setEnabled(st.can_undo_reset)
             self.btn_lap.setStyleSheet(

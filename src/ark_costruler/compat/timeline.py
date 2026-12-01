@@ -18,6 +18,46 @@ DEFAULT_NODE_COLORS: tuple[str, ...] = (
 )
 
 
+def frames_to_game_sec_frame_parts(frames: int) -> tuple[bool, int, int]:
+    """Convert absolute logical frames (zero = stage loaded & battle started) to Arknights stopwatch.
+
+    Arknights in-game frame-to-second rounding rule (``docs/domain-mechanics.md`` §3):
+    - Seconds 0..9:  30 frames/sec  (frames 0..299 -> 00s00f .. 09s29f)
+    - Second 10:     31 frames/sec  (frames 300..330 -> 10s00f .. 10s30f)
+    - Seconds 11+:   30 frames/sec  (frames 331+ -> 11s00f ..)
+    """
+    n = int(frames)
+    if n < 0:
+        a = abs(n)
+        return True, a // DEFAULT_TIMELINE_FPS, a % DEFAULT_TIMELINE_FPS
+    if n < 300:
+        return False, n // 30, n % 30
+    if n <= 330:
+        return False, 10, n - 300
+    rem = n - 331
+    return False, 11 + rem // 30, rem % 30
+
+
+def frames_to_game_sec_frame(frames: int | None) -> str:
+    """Format logical frames as ``xx秒xx帧`` with the Arknights 10th-second 31-frame rule."""
+    if frames is None:
+        return "--秒--帧"
+    negative, sec, fr = frames_to_game_sec_frame_parts(frames)
+    sign = "-" if negative else ""
+    return f"{sign}{sec:02d}秒{fr:02d}帧"
+
+
+def game_sec_frame_to_frames(seconds: int, frame_in_sec: int = 0) -> int:
+    """Convert Arknights ``(seconds, frame_in_sec)`` (with 31-frame 10th second) to logical frames."""
+    sec = int(seconds)
+    fr = int(frame_in_sec)
+    if sec < 0:
+        return -(abs(sec) * 30 + abs(fr))
+    if sec <= 10:
+        return sec * 30 + fr
+    return 331 + (sec - 11) * 30 + fr
+
+
 def frames_to_timecode(frames: int | None, *, fps: int = DEFAULT_TIMELINE_FPS) -> str:
     """Format logical frames into ``MM:SS:FF`` (compatible with ArknightsCostBarRuler 30 FPS)."""
     if frames is None:

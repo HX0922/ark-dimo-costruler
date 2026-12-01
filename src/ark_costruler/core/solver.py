@@ -261,6 +261,69 @@ class MonotonicSolver:
         self._ticks_since_sync += 1
 
         if not candidates:
+            # Natural 1-frame empty trough at the bottom of FALLING (oc = period - 1):
+            # advance smoothly to fill=0 without triggering _lost_sync / 8-frame reanchor lag,
+            # while still freezing immediately if paused (guards §3.1c portrait full-cover)
+            # or if emptiness persists beyond a brief trough window.
+            trough_tick_limit = max(4, int(hz * 0.12))
+            if (
+                not is_paused
+                and self._anchor_frame is not None
+                and self.fsm.direction == Direction.FALLING
+                and self.fsm.last_fill_px is not None
+                and 0 < self.fsm.last_fill_px <= self.fsm.near_empty_px
+                and self._ticks_since_sync <= trough_tick_limit
+            ):
+                trough_oc = self.lut.lookup(0, Direction.FALLING)
+                trough_total = self._to_total_frame(trough_oc, self.fsm.cycle)
+                if trough_total >= self._anchor_frame:
+                    trough_snap = DirectionSnapshot(
+                        direction=Direction.FALLING,
+                        cycle=self.fsm.cycle,
+                        last_fill_px=0,
+                    )
+                    trough_sol = TentativeSolution(
+                        fill_px=0,
+                        oc=trough_oc,
+                        cycle=self.fsm.cycle,
+                        total_frame=trough_total,
+                        delta=trough_total - self._anchor_frame,
+                        direction=Direction.FALLING,
+                        fsm_snapshot=trough_snap,
+                    )
+                    self._commit(trough_sol)
+                    return SolverStepResult(
+                        total_frame=self._anchor_frame,
+                        oc=self._anchor_oc,
+                        cycle=self.fsm.cycle,
+                        direction=self.fsm.direction,
+                        selected_px=0,
+                        committed=True,
+                        frozen=False,
+                        net_advance=0,
+                        ticks_since_sync=self._ticks_since_sync,
+                        note="falling_trough_zero",
+                    )
+            if (
+                not is_paused
+                and self._anchor_frame is not None
+                and self.fsm.direction == Direction.FALLING
+                and self.fsm.last_fill_px == 0
+                and self._ticks_since_sync <= trough_tick_limit
+            ):
+                # Still sitting on the same 1-frame empty trough between 60-100Hz capture ticks
+                return SolverStepResult(
+                    total_frame=self._anchor_frame,
+                    oc=self._anchor_oc,
+                    cycle=self.fsm.cycle,
+                    direction=self.fsm.direction,
+                    selected_px=0,
+                    committed=False,
+                    frozen=False,
+                    net_advance=0,
+                    ticks_since_sync=self._ticks_since_sync,
+                    note="falling_trough_hold",
+                )
             self._lost_sync = True
             return self._keep_last("empty_candidates")
 

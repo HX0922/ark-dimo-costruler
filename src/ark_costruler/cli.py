@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
+from ark_costruler.capture.emulator.mumu import MuMuCaptureBackend
+from ark_costruler.capture.emulator.roi_probe import probe_frame_rois
 from ark_costruler.capture.registry import (
     create_backend,
     discover_all_targets,
@@ -18,12 +20,14 @@ from ark_costruler.config import list_profiles, resolve_profile
 from ark_costruler.core.engine import RulerEngine
 from ark_costruler.types import PlatformKind
 from ark_costruler.ui.overlay import is_pyside6_available, launch_overlay
+from ark_costruler.ui.tk_overlay import is_tkinter_available
 
 
 def _cmd_doctor(_args: argparse.Namespace) -> int:
     print("== ark-dimo-costruler doctor ==")
     print(f"Python:   {sys.version.split()[0]} ({sys.platform})")
     print(f"PySide6:  {'available' if is_pyside6_available() else 'not installed (pip install -e .[ui])'}")
+    print(f"Tk HUD:   {'available (built-in zero-dep overlay)' if is_tkinter_available() else 'not available'}")
     print(f"Profiles: {', '.join(list_profiles())}")
     print("\nRegistered Capture Backends:")
     for name, (platform, ok, detail) in list_registered_backends().items():
@@ -61,6 +65,35 @@ def _build_replay_backend(profile_name: str, *, total_ticks: int, loop: bool) ->
     )
 
 
+def _emulator_backend_kwargs(backend_name: str, args: argparse.Namespace) -> dict[str, object]:
+    """Extract only the emulator-relevant CLI kwargs for the selected backend."""
+    key = backend_name.lower()
+    kwargs: dict[str, object] = {}
+    if key == "mumu":
+        if getattr(args, "mumu_dir", None):
+            kwargs["install_dir"] = args.mumu_dir
+        if getattr(args, "instance_index", None) is not None:
+            kwargs["instance_index"] = int(args.instance_index)
+        if getattr(args, "display_id", None) is not None:
+            kwargs["display_id"] = int(args.display_id)
+    elif key == "maa":
+        if getattr(args, "adb_path", None):
+            kwargs["adb_path"] = args.adb_path
+        if getattr(args, "serial", None):
+            kwargs["serial"] = args.serial
+        if getattr(args, "instance_index", None) is not None:
+            kwargs["instance_index"] = int(args.instance_index)
+    elif key == "adb":
+        if getattr(args, "adb_path", None):
+            kwargs["adb_path"] = args.adb_path
+        if getattr(args, "serial", None):
+            kwargs["serial"] = args.serial
+    elif key == "ldplayer":
+        if getattr(args, "instance_index", None) is not None:
+            kwargs["instance_index"] = int(args.instance_index)
+    return kwargs
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     profile = resolve_profile(args.profile)
     if args.backend == "replay":
@@ -75,7 +108,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
             return 2
         backend = create_backend("dir_replay", directory=Path(args.replay_dir), hz=profile.capture.target_hz)
     else:
-        backend = create_backend(args.backend, profile=profile)
+        backend = create_backend(
+            args.backend,
+            profile=profile,
+            **_emulator_backend_kwargs(args.backend, args),
+        )
 
     engine = RulerEngine(profile=profile, backend=backend)
 
@@ -87,7 +124,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     try:
         if args.ui:
-            return launch_overlay(engine, refresh_hz=profile.capture.target_hz)
+            return launch_overlay(
+                engine,
+                refresh_hz=profile.capture.target_hz,
+                toolkit=getattr(args, "ui_toolkit", "auto"),
+                api_port=api_server.bound_port if api_server is not None else 0,
+                follow_mumu=bool(getattr(args, "follow_mumu", False)),
+            )
 
         with backend:
             count = 0
@@ -119,7 +162,11 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
             loop=False,
         )
     else:
-        backend = create_backend(args.backend, profile=profile)
+        backend = create_backend(
+            args.backend,
+            profile=profile,
+            **_emulator_backend_kwargs(args.backend, args),
+        )
 
     engine = RulerEngine(profile=profile, backend=backend, auto_load_local_lut=False)
     engine.start_calibration()
@@ -139,6 +186,124 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
     return 0 if result.ok else 1
 
 
+def _cmd_probe_roi(args: argparse.Namespace) -> int:
+    profile = resolve_profile(args.profile)
+    if args.backend == "replay":
+        backend = _build_replay_backend(args.profile, total_ticks=2, loop=False)
+    elif args.backend == "dir_replay":
+        if not args.replay_dir:
+            print("--replay-dir is required when --backend dir_replay", file=sys.stderr)
+            return 2
+        backend = create_backend("dir_replay", directory=Path(args.replay_dir), hz=profile.capture.target_hz)
+    else:
+        backend = create_backend(
+            args.backend,
+            profile=profile,
+            **_emulator_backend_kwargs(args.backend, args),
+        )
+
+    with backend:
+        frame = backend.grab_frame()
+    if frame is None:
+        print("Failed to grab a frame from backend.", file=sys.stderr)
+        return 1
+
+    report = probe_frame_rois(frame, profile, auto_scan=not args.no_auto_scan)
+    print(f"== ROI Probe ({report.profile_name} @ {report.frame_width}x{report.frame_height}) ==")
+    print(f"Resolution matches profile: {report.resolution_matches_profile}")
+    print(f"In battle: {report.in_battle} | Paused: {report.is_paused}")
+    print(f"Configured seal_bar_roi:    {profile.seal_bar_roi}")
+    print(f"  Seal candidates (px):     {list(report.seal_candidates_px)}")
+    print(f"  Seal median RGB:          {report.seal_median_rgb}")
+    print(f"Configured cost_bar_roi:    {profile.cost_bar_roi} -> white_px={report.cost_white_px}")
+    print(f"Configured battle_roi:      {profile.battle_indicator_roi} -> orange_px={report.battle_orange_px}")
+    r = report.clock_reading
+    print(f"OrangeClock reading:        source={r.source.value} frame={r.total_frame} oc={r.oc} dir={r.direction.value} note={r.note}")
+    if report.detected_seal_band is not None:
+        print(f"Auto-detected seal band:    {report.detected_seal_band}")
+    if report.detected_cost_band is not None:
+        print(f"Auto-detected cost band:    {report.detected_cost_band}")
+    return 0
+
+
+def _auto_select_mumu_profile(
+    *,
+    requested_profile: str | None,
+    install_dir: str | None,
+    instance_index: int,
+    display_id: int,
+) -> str:
+    """Choose ``emulator_1440p`` or ``emulator_1080p`` from live MuMu resolution when auto."""
+    if requested_profile and requested_profile.lower() != "auto":
+        return requested_profile
+    probe_backend = MuMuCaptureBackend(
+        install_dir=install_dir,
+        instance_index=instance_index,
+        display_id=display_id,
+    )
+    try:
+        probe_backend.start()
+        w, h = probe_backend._buf_width, probe_backend._buf_height
+    except Exception:
+        return "emulator_1440p"
+    finally:
+        probe_backend.stop()
+
+    if (w, h) == (1920, 1080):
+        return "emulator_1080p"
+    return "emulator_1440p"
+
+
+def _cmd_mumu_hud(args: argparse.Namespace) -> int:
+    profile_name = _auto_select_mumu_profile(
+        requested_profile=args.profile,
+        install_dir=args.mumu_dir,
+        instance_index=args.instance_index,
+        display_id=args.display_id,
+    )
+    profile = resolve_profile(profile_name)
+    backend = create_backend(
+        "mumu",
+        profile=profile,
+        **_emulator_backend_kwargs("mumu", args),
+    )
+    engine = RulerEngine(profile=profile, backend=backend)
+
+    api_server: CompatApiServer | None = None
+    if args.api_port > 0:
+        try:
+            api_server = CompatApiServer(engine, port=args.api_port)
+            api_server.start()
+            print(f"Compat API v2 listening on http://127.0.0.1:{api_server.bound_port}/")
+        except OSError as exc:
+            print(
+                f"Warning: could not bind Compat API port {args.api_port} ({exc}); continuing without API server.",
+                file=sys.stderr,
+            )
+            api_server = None
+
+    try:
+        return launch_overlay(
+            engine,
+            refresh_hz=profile.capture.target_hz,
+            toolkit=args.ui_toolkit,
+            api_port=api_server.bound_port if api_server is not None else 0,
+            follow_mumu=bool(args.follow_mumu),
+            auto_reconnect=True,
+        )
+    finally:
+        if api_server is not None:
+            api_server.stop()
+
+
+def _add_emulator_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--mumu-dir", default=None, help="MuMu Player 12 install directory (auto-detected if omitted).")
+    parser.add_argument("--instance-index", type=int, default=0, help="Emulator multi-instance index (default: 0).")
+    parser.add_argument("--display-id", type=int, default=0, help="MuMu display ID (default: 0).")
+    parser.add_argument("--serial", default=None, help="ADB/MAA device address (e.g. 127.0.0.1:16384).")
+    parser.add_argument("--adb-path", default=None, help="Explicit adb executable path.")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ark-costruler",
@@ -155,9 +320,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_run = sub.add_parser("run", help="Run the ruler in headless CLI mode or PySide6 overlay HUD.")
     p_run.add_argument("--profile", default="pc_1440p", help="Profile name or YAML path.")
-    p_run.add_argument("--backend", default="replay", help="Backend: auto|mumu|ldplayer|adb|wgc|bitblt|replay|dir_replay")
+    p_run.add_argument("--backend", default="replay", help="Backend: auto|mumu|maa|ldplayer|adb|wgc|bitblt|replay|dir_replay")
     p_run.add_argument("--replay-dir", default=None, help="Image directory when --backend dir_replay.")
-    p_run.add_argument("--ui", action="store_true", help="Launch PySide6 always-on-top overlay window.")
+    p_run.add_argument("--ui", action="store_true", help="Launch always-on-top floating HUD overlay.")
+    p_run.add_argument(
+        "--ui-toolkit",
+        choices=["auto", "tk", "qt"],
+        default="auto",
+        help="Overlay UI toolkit (auto prefers PySide6 and falls back to built-in Tkinter).",
+    )
+    p_run.add_argument(
+        "--follow-mumu",
+        action="store_true",
+        help="Keep floating HUD docked to the MuMu 12 window when it moves.",
+    )
     p_run.add_argument("--ticks", type=int, default=60, help="Number of ticks in headless mode (<=0 unlimited).")
     p_run.add_argument("--print-every", type=int, default=10, help="Print interval in headless mode.")
     p_run.add_argument(
@@ -166,6 +342,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=0,
         help="Start ArknightsCostBarRuler API v2 compat server on port (e.g. 2606; 0 disables).",
     )
+    _add_emulator_args(p_run)
     p_run.set_defaults(func=_cmd_run)
 
     p_cal = sub.add_parser("calibrate", help="Run 2-cycle wall-clock self-calibration and save local LUT.")
@@ -173,7 +350,45 @@ def build_parser() -> argparse.ArgumentParser:
     p_cal.add_argument("--backend", default="replay", help="Capture backend name.")
     p_cal.add_argument("--max-samples", type=int, default=5000, help="Safety cap on calibration samples.")
     p_cal.add_argument("--no-save", action="store_true", help="Do not write calibrated LUT JSON to disk.")
+    _add_emulator_args(p_cal)
     p_cal.set_defaults(func=_cmd_calibrate)
+
+    p_probe = sub.add_parser("probe-roi", help="Capture one frame and inspect profile ROI alignment.")
+    p_probe.add_argument("--profile", default="emulator_1440p", help="Profile name or YAML path.")
+    p_probe.add_argument("--backend", default="mumu", help="Capture backend name.")
+    p_probe.add_argument("--replay-dir", default=None, help="Image directory when --backend dir_replay.")
+    p_probe.add_argument("--no-auto-scan", action="store_true", help="Skip full-frame auto band scan.")
+    _add_emulator_args(p_probe)
+    p_probe.set_defaults(func=_cmd_probe_roi)
+
+    p_mumu = sub.add_parser(
+        "mumu-hud",
+        help="One-click floating HUD for MuMu 12 (auto-detects 2K/1080p profile + API v2).",
+    )
+    p_mumu.add_argument(
+        "--profile",
+        default="auto",
+        help="Profile name ('auto' probes live MuMu 2K/1080p resolution).",
+    )
+    p_mumu.add_argument(
+        "--api-port",
+        type=int,
+        default=2606,
+        help="Compat API v2 port (default: 2606; 0 disables).",
+    )
+    p_mumu.add_argument(
+        "--ui-toolkit",
+        choices=["auto", "tk", "qt"],
+        default="auto",
+        help="Overlay UI toolkit.",
+    )
+    p_mumu.add_argument(
+        "--follow-mumu",
+        action="store_true",
+        help="Keep floating HUD docked to MuMu 12 window when moved.",
+    )
+    _add_emulator_args(p_mumu)
+    p_mumu.set_defaults(func=_cmd_mumu_hud)
 
     return parser
 

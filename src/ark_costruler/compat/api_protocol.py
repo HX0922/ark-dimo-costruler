@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from ark_costruler import __version__
-from ark_costruler.compat.timeline import frames_to_timecode, timecode_to_frames
+from ark_costruler.compat.timeline import frames_to_game_sec_frame, frames_to_timecode, timecode_to_frames
 from ark_costruler.config import list_profiles
 from ark_costruler.core.engine import RulerEngine, RulerSnapshot
 from ark_costruler.types import ClockSource
@@ -85,6 +85,8 @@ def build_api_v2_snapshot(
             ],
             "sealClock": {
                 "source": ClockSource.IDLE.value,
+                "gameTime": frames_to_game_sec_frame(None),
+                "isFlaky": False,
                 "oc": None,
                 "cycle": 0,
                 "direction": "rising",
@@ -142,6 +144,8 @@ def build_api_v2_snapshot(
         ],
         "sealClock": {
             "source": reading.source.value,
+            "gameTime": frames_to_game_sec_frame(total_elapsed),
+            "isFlaky": reading.is_flaky,
             "oc": reading.oc,
             "cycle": reading.cycle,
             "direction": reading.direction.value,

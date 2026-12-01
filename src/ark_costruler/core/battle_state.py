@@ -33,7 +33,7 @@ class BattleStateDetector:
         *,
         battle_indicator_roi: Rect,
         pause_indicator_roi: Rect,
-        seal_dim_red_threshold: float = 185.0,
+        seal_dim_red_threshold: float = 165.0,
         pause_luma_threshold: float = 110.0,
     ) -> None:
         self.battle_indicator_roi = battle_indicator_roi

@@ -1,40 +1,50 @@
 # 2K (2560x1440) Android Emulator profile (recommended native resolution)
+# ROI coordinates empirically measured on live MuMu Player 12 (YXArkNights-12.0, 2560x1440).
 name: emulator_1440p
 platform: emulator
-description: "2K (2560x1440) Android emulator profile with ~3% pixel quantization ambiguity."
+description: "2K (2560x1440) Android emulator profile with empirically verified MuMu 12 ROIs (~3% quantization ambiguity)."
 
 native_resolution:
   width: 2560
   height: 1440
 
-# Provisional ROI coordinates in native game-viewport pixels; refine with on-device calibration.
+# Measured on live MuMu 12 (2560x1440):
+# - Seal orange bar fills y=145..158 (center y=152), track x=728..1835 (1108px exact)
+# - Paused orange RGB=(126, 41, 8), cursor 4px grey (127, 127, 127)
 seal_bar_roi:
-  x: 726
-  y: 26
-  width: 1112   # Covers ~1108px full bar plus margin; clamping uses LUT full_px, not ROI width.
-  height: 6
+  x: 728
+  y: 145
+  width: 1112   # Covers 1108px full bar + 4px margin (stops before right border at x=1840).
+  height: 14
 
+# Measured on live MuMu 12 (2560x1440):
+# - White DP bar sits at y=1081..1089 (center y=1085), x=2319..2559 (241px)
 cost_bar_roi:
-  x: 2230
-  y: 1098
-  width: 310
-  height: 8
+  x: 2319
+  y: 1081
+  width: 241
+  height: 9
 
+# Top-right play/pause button icon region (white icon spans x=2382..2448, y=79..134)
 pause_indicator_roi:
-  x: 2340
-  y: 42
-  width: 64
-  height: 64
+  x: 2350
+  y: 55
+  width: 140
+  height: 100
 
+# Top-center battle HUD bar (orange ENEMY target icon spans x=967..1061, y=32..100)
 battle_indicator_roi:
-  x: 1160
-  y: 16
-  width: 240
-  height: 44
+  x: 950
+  y: 50
+  width: 600
+  height: 40
 
 lut:
-  native_full_px: 1108
-  entry_offset: 541
+  # Empirically measured on live MuMu 12 (2560x1440): raw orange peaks at 1107px
+  # (+ SCAN_PAD 2 = 1109px), giving exact 0-frame error across 6 consecutive 120f DP cycles
+  # including peak, 60f falling segment, and cycle wrap; battle starts at oc=539 (raw=523, fill=525).
+  native_full_px: 1109
+  entry_offset: 539
   period_frames: 1200
   local_lut_path: "data/local_luts/emulator_1440p.json"
 
