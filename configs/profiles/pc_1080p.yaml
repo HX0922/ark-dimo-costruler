@@ -1,0 +1,57 @@
+# 1080p (1920x1080) Arknights Official PC Client profile
+name: pc_1080p
+platform: pc
+description: "1080p (1920x1080) official PC client profile (recommend 2K pc_1440p for frame-exact ops)."
+
+native_resolution:
+  width: 1920
+  height: 1080
+
+seal_bar_roi:
+  x: 544
+  y: 20
+  width: 835
+  height: 5
+
+cost_bar_roi:
+  x: 1672
+  y: 824
+  width: 232
+  height: 6
+
+pause_indicator_roi:
+  x: 1755
+  y: 32
+  width: 48
+  height: 48
+
+battle_indicator_roi:
+  x: 870
+  y: 12
+  width: 180
+  height: 33
+
+lut:
+  native_full_px: 831
+  entry_offset: 541
+  period_frames: 1200
+  local_lut_path: "data/local_luts/pc_1080p.json"
+
+solver:
+  fill_gap_tol: 12
+  scan_pad: 2
+  armed_threshold_px: 700
+  fall_drop_px: 12
+  near_empty_px: 20
+  confirm_advance: 8
+
+capture:
+  preferred_backends: ["wgc", "bitblt"]
+  target_hz: 60.0
+  window_title_patterns:
+    - "明日方舟"
+    - "Arknights"
+  process_names:
+    - "Arknights.exe"
+  crop_client_area: true
+  ui_scaler: 1.0              # Matches Arknights PC client "UI比例缩放" (0.0..1.0)

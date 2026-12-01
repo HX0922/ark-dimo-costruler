@@ -1,0 +1,226 @@
+"""High-level runtime engine connecting CaptureBackend -> OrangeClock -> UI/API/CLI."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from ark_costruler.capture.base import CaptureBackend
+from ark_costruler.config import ProfileConfig
+from ark_costruler.core.calibration import CalibrationResult, SelfCalibrator
+from ark_costruler.core.clock import OrangeClock
+from ark_costruler.core.color import extract_row_rgb
+from ark_costruler.core.frontend import extract_candidates
+from ark_costruler.core.lut import SealBarLUT
+from ark_costruler.types import ClockReading, Frame
+
+
+@dataclass(frozen=True, slots=True)
+class RulerSnapshot:
+    """Snapshot emitted to UI / API / CLI subscribers on each processed tick."""
+
+    reading: ClockReading
+    adjusted_total_frame: int | None
+    relative_frame: int | None
+    relative_origin: int | None
+    backend_name: str
+    profile_name: str
+    frame_resolution: tuple[int, int]
+    calibrated_lut: bool
+    sample_index: int = 0
+    timestamp_s: float = 0.0
+
+
+class RulerEngine:
+    """Coordinates capture backend, OrangeClock, timer offsets/lap, and self-calibration."""
+
+    def __init__(
+        self,
+        profile: ProfileConfig,
+        backend: CaptureBackend,
+        *,
+        clock: OrangeClock | None = None,
+        auto_load_local_lut: bool = True,
+        display_mode: str = "0_to_n-1",
+    ) -> None:
+        self.profile = profile
+        self.backend = backend
+
+        loaded_lut: SealBarLUT | None = None
+        if auto_load_local_lut:
+            lut_path = Path(profile.lut.local_lut_path)
+            if lut_path.is_file():
+                loaded_lut = SealBarLUT.load(lut_path)
+
+        self.clock = clock or OrangeClock(profile, lut=loaded_lut)
+        self._display_mode: str = display_mode
+        self._timer_offset: int = 0
+        self._undo_timer_offset: int | None = None
+        self._relative_origin: int | None = None
+        self._sample_index: int = 0
+
+        self._listeners: list[Callable[[RulerSnapshot], None]] = []
+        self._calibrator: SelfCalibrator | None = None
+        self._last_snapshot: RulerSnapshot | None = None
+
+    @property
+    def last_snapshot(self) -> RulerSnapshot | None:
+        return self._last_snapshot
+
+    @property
+    def sample_index(self) -> int:
+        return self._sample_index
+
+    @property
+    def display_mode(self) -> str:
+        return self._display_mode
+
+    @property
+    def timer_offset(self) -> int:
+        return self._timer_offset
+
+    @property
+    def can_undo_reset(self) -> bool:
+        return self._undo_timer_offset is not None
+
+    @property
+    def lap_active(self) -> bool:
+        return self._relative_origin is not None
+
+    def set_display_mode(self, mode: str) -> None:
+        self._display_mode = mode
+
+    def subscribe(self, callback: Callable[[RulerSnapshot], None]) -> None:
+        self._listeners.append(callback)
+
+    def _current_adjusted_frame(self) -> int | None:
+        if self.clock.latest_frame is None:
+            return None
+        return self.clock.latest_frame + self._timer_offset
+
+    def adjust_timer(self, delta_frames: int) -> int:
+        """Shift displayed global timer by ``delta_frames`` (compatible with ArknightsCostBarRuler)."""
+        self._timer_offset += int(delta_frames)
+        return self._timer_offset
+
+    def set_timer(self, target_frames: int) -> int:
+        """Set displayed global timer to ``target_frames`` relative to current raw clock."""
+        raw = self.clock.latest_frame or 0
+        self._timer_offset = int(target_frames) - raw
+        return self._timer_offset
+
+    def reset_timer(self) -> None:
+        """Zero the displayed global timer while saving previous offset for undo."""
+        self._undo_timer_offset = self._timer_offset
+        raw = self.clock.latest_frame or 0
+        self._timer_offset = -raw
+        self._relative_origin = None
+
+    def undo_reset_timer(self) -> bool:
+        """Restore the pre-reset timer offset if available."""
+        if self._undo_timer_offset is None:
+            return False
+        self._timer_offset = self._undo_timer_offset
+        self._undo_timer_offset = None
+        return True
+
+    def mark_relative_zero(self) -> int | None:
+        """Anchor the lap / relative frame counter to the current adjusted frame."""
+        self._relative_origin = self._current_adjusted_frame()
+        return self._relative_origin
+
+    def clear_relative_zero(self) -> None:
+        self._relative_origin = None
+
+    def toggle_lap_timer(self) -> bool:
+        """Toggle ArknightsCostBarRuler-style lap stopwatch (returns True if now active)."""
+        if self._relative_origin is None:
+            self._relative_origin = self._current_adjusted_frame() or 0
+            return True
+        self._relative_origin = None
+        return False
+
+    def reset_battle(self) -> None:
+        self.clock.reset_battle()
+        self._timer_offset = 0
+        self._undo_timer_offset = None
+        self._relative_origin = None
+
+    def start_calibration(self) -> None:
+        self._calibrator = SelfCalibrator(
+            period_frames=self.profile.lut.period_frames,
+            entry_offset=self.profile.lut.entry_offset,
+        )
+
+    def cancel_calibration(self) -> None:
+        self._calibrator = None
+
+    def step_frame(self, frame: Frame) -> RulerSnapshot:
+        """Process a single captured frame through OrangeClock (and active calibrator if any)."""
+        self._sample_index += 1
+        reading = self.clock.tick(frame)
+
+        if self._calibrator is not None:
+            row = extract_row_rgb(frame, self.profile.seal_bar_roi)
+            cands = extract_candidates(
+                row,
+                fill_gap_tol=self.profile.solver.fill_gap_tol,
+                scan_pad=self.profile.solver.scan_pad,
+                max_candidates=1,
+            )
+            fill_px = cands[0] if cands else 0
+            self._calibrator.add_sample(fill_px=fill_px, wall_time_s=frame.timestamp_s)
+
+        adjusted = (
+            reading.total_frame + self._timer_offset
+            if reading.total_frame is not None
+            else None
+        )
+        rel_frame: int | None = None
+        if adjusted is not None and self._relative_origin is not None:
+            rel_frame = adjusted - self._relative_origin
+
+        snapshot = RulerSnapshot(
+            reading=reading,
+            adjusted_total_frame=adjusted,
+            relative_frame=rel_frame,
+            relative_origin=self._relative_origin,
+            backend_name=self.backend.name,
+            profile_name=self.profile.name,
+            frame_resolution=(frame.width, frame.height),
+            calibrated_lut=self.clock.lut.calibrated,
+            sample_index=self._sample_index,
+            timestamp_s=frame.timestamp_s,
+        )
+        self._last_snapshot = snapshot
+        for cb in self._listeners:
+            cb(snapshot)
+        return snapshot
+
+    def tick(self) -> RulerSnapshot | None:
+        """Grab one frame from the active backend and process it."""
+        frame = self.backend.grab_frame()
+        if frame is None:
+            return None
+        return self.step_frame(frame)
+
+    def finish_calibration(self, *, save: bool = True) -> CalibrationResult:
+        if self._calibrator is None:
+            return CalibrationResult(
+                ok=False,
+                lut=None,
+                cycles_detected=0,
+                cross_check_error_px=float("inf"),
+                message="Calibration was not started.",
+            )
+        save_path = Path(self.profile.lut.local_lut_path) if save else None
+        result = self._calibrator.finalize(
+            resolution=self.profile.native_resolution,
+            profile_name=self.profile.name,
+            save_path=save_path,
+        )
+        if result.ok and result.lut is not None:
+            self.clock.install_lut(result.lut)
+        self._calibrator = None
+        return result

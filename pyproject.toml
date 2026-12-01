@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ark-dimo-costruler"
+version = "0.1.0"
+description = "Arknights seal-bar & DP-bar frame ruler supporting both Android Emulator and PC Client backends."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+cv = [
+    "numpy>=1.26",
+    "opencv-python-headless>=4.9",
+]
+ui = [
+    "PySide6>=6.7",
+]
+pc = [
+    "pywin32>=306; sys_platform == 'win32'",
+    "dxcam>=0.0.5; sys_platform == 'win32'",
+]
+emulator = [
+    "adbutils>=2.0",
+]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+    "mypy>=1.11",
+]
+all = [
+    "ark-dimo-costruler[cv,ui,pc,emulator,dev]",
+]
+
+[project.scripts]
+ark-costruler = "ark_costruler.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

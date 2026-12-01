@@ -1,0 +1,60 @@
+# 2K (2560x1440) Arknights Official PC Client profile
+# Requires DPI-aware client-area capture (windowed 2560x1440 or borderless fullscreen 2560x1440).
+name: pc_1440p
+platform: pc
+description: "2K (2560x1440) official PC client profile using client-area WGC/DXGI or BitBlt capture."
+
+native_resolution:
+  width: 2560
+  height: 1440
+
+# PC client HUD margins may differ slightly from Android emulator aspect padding;
+# verify ROI alignment and run `ark-costruler calibrate` on the target machine.
+seal_bar_roi:
+  x: 726
+  y: 26
+  width: 1112
+  height: 6
+
+cost_bar_roi:
+  x: 2230
+  y: 1098
+  width: 310
+  height: 8
+
+pause_indicator_roi:
+  x: 2340
+  y: 42
+  width: 64
+  height: 64
+
+battle_indicator_roi:
+  x: 1160
+  y: 16
+  width: 240
+  height: 44
+
+lut:
+  native_full_px: 1108
+  entry_offset: 541
+  period_frames: 1200
+  local_lut_path: "data/local_luts/pc_1440p.json"
+
+solver:
+  fill_gap_tol: 12
+  scan_pad: 2
+  armed_threshold_px: 930
+  fall_drop_px: 16
+  near_empty_px: 26
+  confirm_advance: 8
+
+capture:
+  preferred_backends: ["wgc", "bitblt"]
+  target_hz: 60.0
+  window_title_patterns:
+    - "明日方舟"
+    - "Arknights"
+  process_names:
+    - "Arknights.exe"
+  crop_client_area: true
+  ui_scaler: 1.0              # Matches Arknights PC client "UI比例缩放" (0.0..1.0)

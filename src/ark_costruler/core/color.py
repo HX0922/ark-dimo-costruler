@@ -1,0 +1,99 @@
+"""Pixel color classification and platform-agnostic ROI row extraction."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from ark_costruler.types import Frame, PixelRow, RGBPixel, Rect
+
+
+def is_orange(pixel: RGBPixel) -> bool:
+    """Return True if an RGB pixel matches the Arknights seal-bar warm orange color.
+
+    Leaves headroom for darkened frames during 0.2x bullet-time pause:
+    warm hue with R significantly above G and B, and low B component.
+    """
+    r, g, b = pixel
+    if r < 95:
+        return False
+    if b > 95:
+        return False
+    if (r - b) < 60:
+        return False
+    if r <= g + 15:
+        return False
+    # Typical seal orange has G around 30%-78% of R (excludes pure red and bright yellow-white).
+    if g < int(r * 0.22) or g > int(r * 0.82):
+        return False
+    return True
+
+
+def is_costbar_white(pixel: RGBPixel) -> bool:
+    """Return True if an RGB pixel belongs to the bright white DP cost progress bar."""
+    r, g, b = pixel
+    return r >= 185 and g >= 185 and b >= 185 and max(r, g, b) - min(r, g, b) <= 35
+
+
+def _reorder_channels(c0: int, c1: int, c2: int, pixel_format: str) -> RGBPixel:
+    if pixel_format in ("bgr", "bgra"):
+        return (int(c2), int(c1), int(c0))
+    return (int(c0), int(c1), int(c2))
+
+
+def extract_row_rgb(frame: Frame, roi: Rect) -> list[RGBPixel]:
+    """Extract a horizontal scanline of RGB pixels from the vertical center of ``roi``.
+
+    Works transparently with:
+    1. ``frame.row_sampler`` (synthetic / mock replay frames)
+    2. NumPy ``ndarray`` (H, W, 3|4)
+    3. ``PIL.Image.Image``
+    4. Raw ``bytes`` / ``bytearray`` / ``memoryview`` (RGB/BGR/RGBA/BGRA)
+    """
+    if frame.row_sampler is not None:
+        return list(frame.row_sampler(roi))
+
+    if frame.pixels is None:
+        return []
+
+    x0 = max(0, min(roi.x, frame.width))
+    x1 = max(x0, min(roi.right, frame.width))
+    y = max(0, min(roi.center_y, frame.height - 1))
+    if x1 <= x0 or frame.height <= 0:
+        return []
+
+    pixels: Any = frame.pixels
+    fmt = frame.pixel_format.lower()
+
+    # Case 1: NumPy-like 3D array (supports .shape and 2D slicing)
+    if hasattr(pixels, "shape") and hasattr(pixels, "tolist"):
+        row_slice = pixels[y, x0:x1]
+        raw_list = row_slice.tolist()
+        if fmt in ("bgr", "bgra"):
+            return [(int(p[2]), int(p[1]), int(p[0])) for p in raw_list]
+        return [(int(p[0]), int(p[1]), int(p[2])) for p in raw_list]
+
+    # Case 2: PIL Image
+    if hasattr(pixels, "crop") and hasattr(pixels, "convert"):
+        strip = pixels.crop((x0, y, x1, y + 1)).convert("RGB")
+        return list(strip.getdata())
+
+    # Case 3: Raw byte buffer
+    if isinstance(pixels, (bytes, bytearray, memoryview)):
+        bpp = 4 if fmt in ("rgba", "bgra") else 3
+        stride = frame.width * bpp
+        row_start = y * stride
+        out: list[RGBPixel] = []
+        for x in range(x0, x1):
+            offset = row_start + x * bpp
+            out.append(_reorder_channels(pixels[offset], pixels[offset + 1], pixels[offset + 2], fmt))
+        return out
+
+    raise TypeError(f"Unsupported Frame.pixels type: {type(pixels).__name__}")
+
+
+def row_mean_brightness(row: PixelRow) -> float:
+    """Compute average luma of an RGB scanline."""
+    if not row:
+        return 0.0
+    total = sum(0.299 * r + 0.587 * g + 0.114 * b for r, g, b in row)
+    return total / len(row)

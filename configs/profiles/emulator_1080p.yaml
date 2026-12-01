@@ -1,0 +1,52 @@
+# 1080p (1920x1080) Android Emulator profile
+# Warning: At 1080p, ~37% of pixels map to >=2 logic frames and peak stalls for 2 frames.
+# Use 2K (emulator_1440p) whenever frame-perfect timing is required.
+name: emulator_1080p
+platform: emulator
+description: "1080p (1920x1080) Android emulator profile (higher quantization ambiguity than 2K)."
+
+native_resolution:
+  width: 1920
+  height: 1080
+
+seal_bar_roi:
+  x: 544
+  y: 20
+  width: 835    # Covers ~831px full bar plus margin.
+  height: 5
+
+cost_bar_roi:
+  x: 1672
+  y: 824
+  width: 232
+  height: 6
+
+pause_indicator_roi:
+  x: 1755
+  y: 32
+  width: 48
+  height: 48
+
+battle_indicator_roi:
+  x: 870
+  y: 12
+  width: 180
+  height: 33
+
+lut:
+  native_full_px: 831
+  entry_offset: 541
+  period_frames: 1200
+  local_lut_path: "data/local_luts/emulator_1080p.json"
+
+solver:
+  fill_gap_tol: 12
+  scan_pad: 2
+  armed_threshold_px: 700     # ~84% of 831px (matches technical report §2.3)
+  fall_drop_px: 12
+  near_empty_px: 20
+  confirm_advance: 8
+
+capture:
+  preferred_backends: ["mumu", "ldplayer", "adb"]
+  target_hz: 60.0

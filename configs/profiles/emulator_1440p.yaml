@@ -1,0 +1,51 @@
+# 2K (2560x1440) Android Emulator profile (recommended native resolution)
+name: emulator_1440p
+platform: emulator
+description: "2K (2560x1440) Android emulator profile with ~3% pixel quantization ambiguity."
+
+native_resolution:
+  width: 2560
+  height: 1440
+
+# Provisional ROI coordinates in native game-viewport pixels; refine with on-device calibration.
+seal_bar_roi:
+  x: 726
+  y: 26
+  width: 1112   # Covers ~1108px full bar plus margin; clamping uses LUT full_px, not ROI width.
+  height: 6
+
+cost_bar_roi:
+  x: 2230
+  y: 1098
+  width: 310
+  height: 8
+
+pause_indicator_roi:
+  x: 2340
+  y: 42
+  width: 64
+  height: 64
+
+battle_indicator_roi:
+  x: 1160
+  y: 16
+  width: 240
+  height: 44
+
+lut:
+  native_full_px: 1108
+  entry_offset: 541
+  period_frames: 1200
+  local_lut_path: "data/local_luts/emulator_1440p.json"
+
+solver:
+  fill_gap_tol: 12
+  scan_pad: 2
+  armed_threshold_px: 930     # ~84% of 1108px (scaled from 700px @ 1080p)
+  fall_drop_px: 16
+  near_empty_px: 26
+  confirm_advance: 8
+
+capture:
+  preferred_backends: ["mumu", "ldplayer", "adb"]
+  target_hz: 60.0
