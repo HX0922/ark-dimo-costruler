@@ -39,9 +39,13 @@ battle_indicator_roi:
   height: 30
 
 lut:
-  native_full_px: 831
-  entry_offset: 541
+  native_full_px: 832
+  entry_offset: 540
   period_frames: 1200
+  rise_frames: 1140
+  peak_frames: 0
+  nominal_bar_width: 832.0
+  nominal_bar_offset: 1.5
   local_lut_path: "data/local_luts/emulator_1080p.json"
 
 solver:
@@ -54,4 +58,4 @@ solver:
 
 capture:
   preferred_backends: ["mumu", "ldplayer", "adb"]
-  target_hz: 60.0
+  target_hz: 90.0

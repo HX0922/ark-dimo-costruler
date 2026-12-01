@@ -12,18 +12,23 @@ import sys
 import threading
 import tkinter as tk
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog
 from typing import Any
 
 from ark_costruler.capture.emulator.window import (
+    clamp_overlay_position,
     compute_dock_position,
     ensure_windows_dpi_awareness,
     find_mumu_window_bounds,
+    get_monitor_work_areas,
+    rect_intersects_any,
 )
 from ark_costruler.compat.api_protocol import VALID_DISPLAY_MODES
 from ark_costruler.compat.timeline import TimelineNode, load_timeline
 from ark_costruler.core.engine import RulerEngine
+from ark_costruler.types import Rect
 from ark_costruler.ui.viewmodel import (
     PALETTE_AMBER,
     PALETTE_CYAN,
@@ -43,6 +48,7 @@ from ark_costruler.ui.win32_hud import (
     get_tk_root_hwnd,
     reinforce_topmost,
     set_window_click_through,
+    show_window_topmost,
 )
 from ark_costruler.ui.worker import RulerWorker, WorkerTelemetry
 
@@ -513,18 +519,82 @@ class TkCostRulerOverlay:
 
         self.root.update_idletasks()
 
-    def _apply_initial_position(self) -> None:
-        self.root.update_idletasks()
-        if self.prefs.x is not None and self.prefs.y is not None:
-            self.root.geometry(f"+{self.prefs.x}+{self.prefs.y}")
+    def _log_event(self, message: str) -> None:
+        if self.state_path is None:
             return
-        if not self._snap_to_mumu("top_right", show_toast=False):
-            self.root.geometry("+48+48")
+        try:
+            log_path = self.state_path.parent / "mumu_ruler.log"
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            if log_path.exists() and log_path.stat().st_size > 262_144:
+                log_path.write_text("", encoding="utf-8")
+            ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            with log_path.open("a", encoding="utf-8") as fh:
+                fh.write(f"[{ts}] {message}\n")
+        except OSError:
+            pass
+
+    def _get_work_areas(self) -> list[Rect]:
+        areas = get_monitor_work_areas()
+        if areas:
+            return areas
+        sw = max(640, int(self.root.winfo_screenwidth()))
+        sh = max(480, int(self.root.winfo_screenheight()))
+        return [Rect(x=0, y=0, width=sw, height=sh)]
+
+    def _overlay_dimensions(self) -> tuple[int, int]:
+        self.root.update_idletasks()
+        ow = max(260, int(self.root.winfo_reqwidth()))
+        oh = max(90, int(self.root.winfo_reqheight()))
+        return ow, oh
+
+    def _set_window_position(self, x: int, y: int) -> tuple[int, int]:
+        ow, oh = self._overlay_dimensions()
+        areas = self._get_work_areas()
+        cx, cy = clamp_overlay_position(x, y, ow, oh, areas)
+        self.root.geometry(f"+{cx}+{cy}")
+        self.prefs.x, self.prefs.y = cx, cy
+        return cx, cy
+
+    def _reset_position_visible(self, *, show_toast: bool = True) -> None:
+        areas = self._get_work_areas()
+        primary = areas[0]
+        cx, cy = self._set_window_position(primary.x + 48, primary.y + 48)
+        try:
+            self.root.deiconify()
+            self.root.lift()
+            self.root.attributes("-topmost", True)
+            self.root.update()
+        except Exception:
+            pass
+        if not self._hwnd:
+            self._hwnd = get_tk_root_hwnd(self.root)
+        if self._hwnd:
+            show_window_topmost(self._hwnd)
+        self._log_event(f"reset_position_visible -> ({cx}, {cy}) hwnd={hex(self._hwnd)}")
+        if show_toast:
+            self._show_toast("HUD position reset")
+
+    def _apply_initial_position(self) -> None:
+        ow, oh = self._overlay_dimensions()
+        areas = self._get_work_areas()
+        if self.prefs.x is not None and self.prefs.y is not None:
+            saved = Rect(x=self.prefs.x, y=self.prefs.y, width=ow, height=oh)
+            if rect_intersects_any(saved, areas, min_overlap=32):
+                cx, cy = self._set_window_position(self.prefs.x, self.prefs.y)
+                self._log_event(f"init_pos saved=({self.prefs.x},{self.prefs.y}) -> clamped=({cx},{cy}) areas={areas}")
+                return
+            self._log_event(f"init_pos saved=({self.prefs.x},{self.prefs.y}) off-screen; ignoring saved pos")
+
+        if self._snap_to_mumu("top_right", show_toast=False):
+            return
+
+        primary = areas[0]
+        cx, cy = self._set_window_position(primary.x + 48, primary.y + 48)
+        self._log_event(f"init_pos fallback -> ({cx},{cy}) areas={areas}")
 
     def _snap_to_mumu(self, corner: str = "top_right", *, show_toast: bool = True) -> bool:
-        self.root.update_idletasks()
-        ow = max(260, self.root.winfo_reqwidth())
-        oh = max(90, self.root.winfo_reqheight())
+        ow, oh = self._overlay_dimensions()
+        areas = self._get_work_areas()
         inst_idx = getattr(self.engine.backend, "instance_index", 0)
         install_dir = getattr(self.engine.backend, "install_dir", None)
         bounds = find_mumu_window_bounds(
@@ -532,6 +602,7 @@ class TkCostRulerOverlay:
             install_dir=str(install_dir) if install_dir else None,
         )
         if bounds is None:
+            self._log_event(f"snap_to_mumu({corner}): MuMu visible window not found; areas={areas}")
             if show_toast:
                 self._show_toast("MuMu window not found")
             return False
@@ -542,12 +613,16 @@ class TkCostRulerOverlay:
             corner=corner,
             margin_x=18,
             margin_y=18,
+            work_areas=areas,
         )
-        self.root.geometry(f"+{x}+{y}")
-        self.prefs.x, self.prefs.y = x, y
-        self.prefs.follow_offset_x = x - bounds.rect.x
-        self.prefs.follow_offset_y = y - bounds.rect.y
+        cx, cy = self._set_window_position(x, y)
+        self.prefs.follow_offset_x = cx - bounds.rect.x
+        self.prefs.follow_offset_y = cy - bounds.rect.y
         self._last_mumu_pos = (bounds.rect.x, bounds.rect.y)
+        self._log_event(
+            f"snap_to_mumu({corner}): mumu={bounds.rect} (main={bounds.main_hwnd}, render={bounds.render_hwnd}) "
+            f"-> hud=({cx},{cy}) ow={ow} oh={oh} areas={areas}"
+        )
         if show_toast:
             self._show_toast(f"Docked to MuMu ({corner})")
         return True
@@ -716,6 +791,7 @@ class TkCostRulerOverlay:
         dispatch = lambda fn: self.root.after(0, fn)
         self._hotkeys = GlobalHotkeyManager(
             {
+                "show_reset": (mods, ord("H"), lambda: dispatch(self._reset_position_visible)),
                 "click_through": (mods, ord("T"), lambda: dispatch(self._toggle_click_through)),
                 "lap": (mods, ord("L"), lambda: dispatch(self._cmd_toggle_lap)),
                 "reset": (mods, ord("R"), lambda: dispatch(self._cmd_reset)),
@@ -732,7 +808,8 @@ class TkCostRulerOverlay:
         try:
             import pystray
             from PIL import Image, ImageDraw
-        except ImportError:
+        except ImportError as exc:
+            self._log_event(f"tray_icon disabled: {exc}")
             return
 
         # Render crisp 32x32 tactical cyan/orange ruler icon in memory
@@ -747,6 +824,11 @@ class TkCostRulerOverlay:
 
         menu = pystray.Menu(
             pystray.MenuItem(
+                "Show / Reset HUD Position (Ctrl+Alt+H)",
+                _post(self._reset_position_visible),
+                default=True,
+            ),
+            pystray.MenuItem(
                 "Toggle Click-Through (Ctrl+Alt+T)",
                 _post(self._toggle_click_through),
                 checked=lambda _item: self.prefs.click_through,
@@ -759,7 +841,14 @@ class TkCostRulerOverlay:
         )
         icon = pystray.Icon("ark-costruler", img, "Arknights Seal Cost Ruler", menu)
         self._tray_icon = icon
-        threading.Thread(target=icon.run, name="ark-costruler-tray", daemon=True).start()
+
+        def _run_tray() -> None:
+            try:
+                icon.run()
+            except Exception as exc:
+                self._log_event(f"tray_icon runtime error: {exc}")
+
+        threading.Thread(target=_run_tray, name="ark-costruler-tray", daemon=True).start()
 
     def _toggle_follow_mumu(self) -> None:
         self.prefs.follow_mumu = not self.prefs.follow_mumu
@@ -792,6 +881,8 @@ class TkCostRulerOverlay:
         menu.add_cascade(label="Opacity", menu=alpha_menu)
 
         dock_menu = tk.Menu(menu, tearoff=0, bg="#111822", fg=PALETTE_TEXT, activebackground="#1e3a52")
+        dock_menu.add_command(label="Reset Position (Top-Left)", command=self._reset_position_visible)
+        dock_menu.add_separator()
         dock_menu.add_command(label="Snap Top-Right", command=lambda: self._snap_to_mumu("top_right"))
         dock_menu.add_command(label="Snap Top-Left", command=lambda: self._snap_to_mumu("top_left"))
         dock_menu.add_command(label="Snap Bottom-Left", command=lambda: self._snap_to_mumu("bottom_left"))
@@ -842,8 +933,7 @@ class TkCostRulerOverlay:
         if cur != self._last_mumu_pos:
             nx = bounds.rect.x + self.prefs.follow_offset_x
             ny = bounds.rect.y + self.prefs.follow_offset_y
-            self.root.geometry(f"+{nx}+{ny}")
-            self.prefs.x, self.prefs.y = nx, ny
+            self._set_window_position(nx, ny)
             self._last_mumu_pos = cur
 
     def render(self, st: OverlayState, tel: WorkerTelemetry) -> None:
@@ -967,8 +1057,13 @@ class TkCostRulerOverlay:
                 pass
             self._tray_icon = None
         try:
-            self.prefs.x = int(self.root.winfo_x())
-            self.prefs.y = int(self.root.winfo_y())
+            wx = int(self.root.winfo_x())
+            wy = int(self.root.winfo_y())
+            ow, oh = self._overlay_dimensions()
+            areas = self._get_work_areas()
+            if rect_intersects_any(Rect(x=wx, y=wy, width=ow, height=oh), areas, min_overlap=32):
+                self.prefs.x = wx
+                self.prefs.y = wy
         except Exception:
             pass
         if self.state_path is not None:
@@ -982,10 +1077,21 @@ class TkCostRulerOverlay:
 
     def run(self, *, auto_close_ms: int | None = None) -> int:
         """Start background worker, global hotkeys, tray icon, and tkinter main loop."""
-        self.root.update_idletasks()
+        self.root.deiconify()
+        self.root.lift()
+        self.root.attributes("-topmost", True)
+        self.root.update()
         self._hwnd = get_tk_root_hwnd(self.root)
+        if self._hwnd:
+            show_window_topmost(self._hwnd)
         if self.prefs.click_through and self._hwnd:
             self._set_click_through(True, announce=False)
+        self._log_event(
+            f"run started: pos=({self.root.winfo_x()},{self.root.winfo_y()}) "
+            f"size=({self.root.winfo_width()}x{self.root.winfo_height()}) "
+            f"ismapped={self.root.winfo_ismapped()} hwnd={hex(self._hwnd)} "
+            f"api_port={self.api_port} profile={self.engine.profile.name}"
+        )
         self._start_hotkeys()
         if auto_close_ms is None:
             self._start_tray_icon()

@@ -1,6 +1,6 @@
 # ark-dimo-costruler
 
-复刻《明日方舟》危机合约（涤墨作战 7 人 920 等极限帧操作）**印章费用尺**基础设施，采用「统一识别核心 + 可插拔捕获/配置适配层」架构，原生同时支持 **Android 模拟器分支** 与 **官方 PC 客户端分支**，并兼容 [`ZeroAd-06/ArknightsCostBarRuler`](https://github.com/ZeroAd-06/ArknightsCostBarRuler) 的本地 API v2 (`127.0.0.1:2606`) 与打轴 JSON 格式。
+在 [`ZeroAd-06/ArknightsCostBarRuler`](https://github.com/ZeroAd-06/ArknightsCostBarRuler) 的基础上进行《明日方舟》危机合约（涤墨作战等高难极限帧操作）**印章费用尺**定制，采用「统一识别核心 + 可插拔捕获/配置适配层」架构，原生同时支持 **Android 模拟器分支** 与 **官方 PC 客户端分支**，并提供适用 **macOS** 的分发，同时兼容 `ArknightsCostBarRuler` 的本地 API v2 (`127.0.0.1:2606`) 与打轴 JSON 格式。
 
 ## 架构概览
 

@@ -36,6 +36,11 @@ class OrangeClock:
         self.lut = lut or build_nominal_lut(
             full_px=profile.lut.native_full_px,
             period_frames=profile.lut.period_frames,
+            rise_frames=profile.lut.rise_frames,
+            peak_frames=profile.lut.peak_frames,
+            bar_width=profile.lut.nominal_bar_width,
+            bar_offset=profile.lut.nominal_bar_offset,
+            scan_pad=profile.solver.scan_pad,
             entry_offset=profile.lut.entry_offset,
             native_width=profile.native_resolution.width,
             native_height=profile.native_resolution.height,
@@ -85,19 +90,21 @@ class OrangeClock:
         self.lut = lut
         self.solver.update_lut(lut)
 
-    def _estimate_hz(self, timestamp_s: float) -> float:
+    def _estimate_hz_and_dt(self, timestamp_s: float) -> tuple[float, float]:
         if self._last_timestamp_s is None:
             self._last_timestamp_s = timestamp_s
-            return self._configured_hz
+            return self._configured_hz, 0.0
         dt = timestamp_s - self._last_timestamp_s
         self._last_timestamp_s = timestamp_s
-        if dt <= 1e-4 or dt > 1.0:
-            return self._configured_hz
-        return 1.0 / dt
+        if dt <= 1e-4:
+            return self._configured_hz, 0.0
+        if dt > 1.0:
+            return self._configured_hz, min(dt, 10.0)
+        return 1.0 / dt, dt
 
     def tick(self, frame: Frame) -> ClockReading:
         """Advance the clock by one captured frame and return the authoritative reading."""
-        hz = self._estimate_hz(frame.timestamp_s)
+        hz, dt_s = self._estimate_hz_and_dt(frame.timestamp_s)
         native_ok = (
             is_native_resolution(frame.resolution)
             and frame.resolution == self.profile.native_resolution
@@ -151,37 +158,42 @@ class OrangeClock:
             )
 
         if not candidates:
-            # Handle natural 1-frame empty trough at end of FALLING seamlessly;
-            # while master red bar has no candidates (trough vacuum or transient occlusion),
-            # consult the bottom-right white DP bar as secondary criterion (unpaused only).
-            step = self.solver.observe((), is_paused=state.is_paused, hz=hz)
-            master_delta = 0
+            # Handle natural empty trough at end of FALLING seamlessly;
+            # observe the bottom-right white DP bar first so a 33ms T-step pulse that
+            # already re-paused can still advance smoothly across the 3-frame empty trough.
+            cb = self.costbar.observe_step(frame)
+            step = self.solver.observe(
+                (),
+                is_paused=state.is_paused,
+                hz=hz,
+                allow_paused_trough_step=(cb.step_frames > 0),
+                hint_frame=self.latest_frame,
+                dt_s=dt_s,
+            )
             if step.committed and step.total_frame is not None and not step.frozen:
-                if self._last_master_frame is not None:
-                    master_delta = max(0, step.total_frame - self._last_master_frame)
                 self._last_master_frame = step.total_frame
                 self.latest_frame = step.total_frame
                 self._secondary_assist_frames = 0
                 self._plateau_assist_frames = 0
                 self._flaky = False
 
-            cb = self.costbar.observe_step(frame, master_committed_delta=master_delta)
             source = ClockSource.ORANGE_FROZEN if step.frozen else ClockSource.ORANGE_SEAL
             note = "transient_full_occlusion" if step.frozen else step.note
 
-            if (
-                not step.committed
-                and not state.is_paused
-                and self.latest_frame is not None
-                and cb.step_frames > 0
-            ):
-                self.latest_frame += cb.step_frames
-                self._secondary_assist_frames += cb.step_frames
-                if step.frozen:
+            if not step.committed and self.latest_frame is not None and cb.step_frames > 0:
+                if not step.frozen:
+                    # Natural 1-3 frame empty trough (1x, 0.2x, or paused T-step):
+                    # cap trough assist at 2 frames beyond oc=0 (oc=1, 2) until raw=1 (oc=3).
+                    if self._secondary_assist_frames < 2:
+                        step_add = min(cb.step_frames, 2 - self._secondary_assist_frames)
+                        self.latest_frame += step_add
+                        self._secondary_assist_frames += step_add
+                        note = "costbar_assist_trough"
+                elif not state.is_paused:
+                    self.latest_frame += cb.step_frames
+                    self._secondary_assist_frames += cb.step_frames
                     self._flaky = True
                     note = "costbar_assist_occlusion"
-                else:
-                    note = "costbar_assist_trough"
 
             return ClockReading(
                 total_frame=self.latest_frame,
@@ -199,7 +211,45 @@ class OrangeClock:
                 note=note,
             )
 
-        step = self.solver.observe(candidates, is_paused=state.is_paused, hz=hz)
+        step = self.solver.observe(
+            candidates,
+            is_paused=state.is_paused,
+            hz=hz,
+            hint_frame=self.latest_frame,
+            dt_s=dt_s,
+        )
+        if (
+            step.note == "initial_lock"
+            and step.oc is not None
+            and step.cycle == 0
+            and step.oc == self.lut.entry_offset - 1
+            and step.selected_px is not None
+            and self.lut.rising_plateau_span(step.selected_px) >= 2
+        ):
+            # Battle entry (e.g. oc=540, raw=523, fill=525) sits on the second frame of the
+            # (entry_offset-1, entry_offset) plateau; anchor cleanly at exact total_frame=0.
+            self.solver._anchor_oc = self.lut.entry_offset
+            self.solver._anchor_frame = 0
+            self._last_master_frame = 0
+            self.latest_frame = 0
+            self._secondary_assist_frames = 0
+            self._plateau_assist_frames = 0
+            self._flaky = False
+            self.costbar.observe_step(frame)
+            return ClockReading(
+                total_frame=0,
+                source=ClockSource.ORANGE_SEAL,
+                oc=self.lut.entry_offset,
+                cycle=0,
+                direction=step.direction,
+                is_paused=state.is_paused,
+                in_battle=True,
+                candidates_px=tuple(candidates),
+                selected_px=step.selected_px,
+                net_advance=step.net_advance,
+                ticks_since_sync=step.ticks_since_sync,
+                note="initial_lock",
+            )
         if (
             step.note == "initial_lock"
             and step.oc is not None
@@ -250,24 +300,35 @@ class OrangeClock:
             self.costbar.observe_step(frame, master_committed_delta=master_delta)
         else:
             cb = self.costbar.observe_step(frame)
-            if not state.is_paused and self.latest_frame is not None and cb.step_frames > 0:
+            if self.latest_frame is not None and cb.step_frames > 0:
                 if step.frozen:
-                    # Master occluded or reanchor_pending without strong lock: bridge with white DP bar & mark Flaky
-                    self.latest_frame += cb.step_frames
-                    self._secondary_assist_frames += cb.step_frames
-                    self._flaky = True
-                    note = "costbar_assist_occlusion"
-                elif step.note == "unpaused_zero_delta_hold":
-                    near_peak = (
-                        step.selected_px is not None
-                        and step.selected_px >= self.lut.full_px - 2
-                    )
-                    if near_peak or self._plateau_assist_frames < 1:
+                    if not state.is_paused or step.note == "reanchor_pending":
+                        # Master occluded or reanchor_pending without strong lock: bridge with white DP bar & mark Flaky
                         self.latest_frame += cb.step_frames
                         self._secondary_assist_frames += cb.step_frames
-                        if not near_peak:
-                            self._plateau_assist_frames += cb.step_frames
-                        note = "costbar_assist_peak" if near_peak else "costbar_assist_plateau"
+                        self._flaky = True
+                        note = "costbar_assist_occlusion"
+                elif step.note in ("unpaused_zero_delta_hold", "paused_hold"):
+                    plateau_span = (
+                        self.lut.rising_plateau_span(step.selected_px)
+                        if (step.selected_px is not None and step.direction != Direction.FALLING)
+                        else 1
+                    )
+                    if plateau_span >= 2 and self._plateau_assist_frames < (plateau_span - 1):
+                        # Exact LUT rising quantization plateau: white-bar forward step resolves the
+                        # 2-frame plateau even when a 33ms T-step has already re-paused.
+                        self.latest_frame += 1
+                        self._secondary_assist_frames += 1
+                        self._plateau_assist_frames += 1
+                        note = "costbar_assist_plateau"
+                    elif (
+                        not state.is_paused
+                        and step.selected_px is not None
+                        and step.selected_px >= self.lut.full_px - 2
+                    ):
+                        self.latest_frame += cb.step_frames
+                        self._secondary_assist_frames += cb.step_frames
+                        note = "costbar_assist_peak"
 
         source = ClockSource.ORANGE_FROZEN if step.frozen else ClockSource.ORANGE_SEAL
         return ClockReading(

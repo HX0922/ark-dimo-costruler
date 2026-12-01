@@ -144,7 +144,7 @@ def build_api_v2_snapshot(
         ],
         "sealClock": {
             "source": reading.source.value,
-            "gameTime": frames_to_game_sec_frame(total_elapsed),
+            "gameTime": frames_to_game_sec_frame(total_elapsed, display_mode=display_mode),
             "isFlaky": reading.is_flaky,
             "oc": reading.oc,
             "cycle": reading.cycle,

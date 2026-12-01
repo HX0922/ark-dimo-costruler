@@ -40,12 +40,18 @@ battle_indicator_roi:
   height: 40
 
 lut:
-  # Empirically measured on live MuMu 12 (2560x1440): raw orange peaks at 1107px
-  # (+ SCAN_PAD 2 = 1109px), giving exact 0-frame error across 6 consecutive 120f DP cycles
-  # including peak, 60f falling segment, and cycle wrap; battle starts at oc=539 (raw=523, fill=525).
+  # Empirically calibrated on live MuMu 12 (2560x1440) with 0 / 1,155 pixel error across
+  # fresh battle entry (149f) and full multi-cycle run (1,006f):
+  # - Unity 1080p reference bar = 832px -> 2K physical width = 832 * 4/3 = 1109.333333px
+  # - Rising: 1140 frames (38.000s, oc=0..1140), Falling: 60 frames (2.000s, oc=1141..1199)
+  # - raw_right(oc) = max(0, round(1109.333333 * p(oc) - 2.0)), battle entry at oc=540 (18.000s)
   native_full_px: 1109
-  entry_offset: 539
+  entry_offset: 540
   period_frames: 1200
+  rise_frames: 1140
+  peak_frames: 0
+  nominal_bar_width: 1109.333333
+  nominal_bar_offset: 2.0
   local_lut_path: "data/local_luts/emulator_1440p.json"
 
 solver:
@@ -58,4 +64,4 @@ solver:
 
 capture:
   preferred_backends: ["mumu", "ldplayer", "adb"]
-  target_hz: 60.0
+  target_hz: 90.0

@@ -8,11 +8,16 @@ import unittest
 from pathlib import Path
 
 from ark_costruler.capture.base import CaptureBackend, CaptureError
-from ark_costruler.capture.emulator.window import compute_dock_position
+from ark_costruler.capture.emulator.window import (
+    clamp_overlay_position,
+    compute_dock_position,
+    rect_intersects_any,
+)
 from ark_costruler.capture.replay import SyntheticScenario, SyntheticSealReplayBackend
 from ark_costruler.compat.timeline import frames_to_game_sec_frame, game_sec_frame_to_frames
 from ark_costruler.config import resolve_profile
 from ark_costruler.core.clock import OrangeClock
+from ark_costruler.core.color import is_orange
 from ark_costruler.core.engine import RulerEngine
 from ark_costruler.core.lut import nominal_fill_px_for_oc
 from ark_costruler.types import ClockSource, Frame, PlatformKind, Rect
@@ -193,6 +198,7 @@ class TestRulerWorkerAndDocking(unittest.TestCase):
         self.assertTrue(cleared)
 
     def test_game_sec_frame_10th_second_31_frames_rule(self) -> None:
+        # Default 0_to_n-1: unified 00..29 (10th second 00..30)
         self.assertEqual(frames_to_game_sec_frame(None), "--秒--帧")
         self.assertEqual(frames_to_game_sec_frame(0), "00秒00帧")
         self.assertEqual(frames_to_game_sec_frame(29), "00秒29帧")
@@ -206,10 +212,206 @@ class TestRulerWorkerAndDocking(unittest.TestCase):
         self.assertEqual(frames_to_game_sec_frame(331), "11秒00帧")
         self.assertEqual(frames_to_game_sec_frame(361), "12秒00帧")
         self.assertEqual(frames_to_game_sec_frame(519), "17秒08帧")
-        # Inverse roundtrip
         for sec, fr in ((0, 0), (9, 29), (10, 0), (10, 30), (11, 0), (12, 0), (17, 8)):
-            f = game_sec_frame_to_frames(sec, fr)
-            self.assertEqual(frames_to_game_sec_frame(f), f"{sec:02d}秒{fr:02d}帧")
+            f = game_sec_frame_to_frames(sec, fr, display_mode="0_to_n-1")
+            self.assertEqual(frames_to_game_sec_frame(f, display_mode="0_to_n-1"), f"{sec:02d}秒{fr:02d}帧")
+
+        # 1_to_n: unified 01..30 (10th second 01..31)
+        self.assertEqual(frames_to_game_sec_frame(0, display_mode="1_to_n"), "00秒01帧")
+        self.assertEqual(frames_to_game_sec_frame(29, display_mode="1_to_n"), "00秒30帧")
+        self.assertEqual(frames_to_game_sec_frame(30, display_mode="1_to_n"), "01秒01帧")
+        self.assertEqual(frames_to_game_sec_frame(299, display_mode="1_to_n"), "09秒30帧")
+        self.assertEqual(frames_to_game_sec_frame(300, display_mode="1_to_n"), "10秒01帧")
+        self.assertEqual(frames_to_game_sec_frame(330, display_mode="1_to_n"), "10秒31帧")
+        self.assertEqual(frames_to_game_sec_frame(331, display_mode="1_to_n"), "11秒01帧")
+        for sec, fr in ((0, 1), (0, 30), (1, 1), (10, 1), (10, 31), (11, 1)):
+            f = game_sec_frame_to_frames(sec, fr, display_mode="1_to_n")
+            self.assertEqual(frames_to_game_sec_frame(f, display_mode="1_to_n"), f"{sec:02d}秒{fr:02d}帧")
+
+    def test_paused_t_step_exact_2k_plateaus_trough_and_brightness_invariance(self) -> None:
+        # 1. Brightness-invariant anti-aliased edge pixel classification across 1x vs 50%-dimmed PAUSE
+        for pct in range(0, 101, 5):
+            a = pct / 100.0
+            run_px = (
+                int(round(252 * a + 255 * (1 - a))),
+                int(round(83 * a + 255 * (1 - a))),
+                int(round(17 * a + 255 * (1 - a))),
+            )
+            pause_px = (
+                int(round(126 * a + 127.5 * (1 - a))),
+                int(round(41 * a + 127.5 * (1 - a))),
+                int(round(8 * a + 127.5 * (1 - a))),
+            )
+            self.assertEqual(is_orange(run_px), is_orange(pause_px), f"mismatch at alpha={a}")
+
+        # 2. Fresh battle start locks at exact frame=0 (raw=523) and advances +1 on every single
+        # paused 33ms T-step across plateau #1 (f=36..37, raw=559) and across the 3-frame empty trough.
+        profile = resolve_profile("emulator_1440p")
+        clock = OrangeClock(profile)
+        bar_w = profile.lut.nominal_bar_width or 1109.333333
+        bar_off = profile.lut.nominal_bar_offset
+        ts = 0.0
+
+        def _make_paused(raw_red: int, white_dp: int) -> Frame:
+            nonlocal ts
+            ts += 1.0 / 60.0
+
+            def _sampler(roi: Rect) -> list[tuple[int, int, int]]:
+                if roi == profile.seal_bar_roi:
+                    return [(126, 41, 8)] * raw_red + [(4, 5, 6)] * max(0, roi.width - raw_red)
+                if roi == profile.cost_bar_roi:
+                    return [(255, 255, 255)] * white_dp + [(67, 67, 67)] * max(0, roi.width - white_dp)
+                return [(4, 5, 6)] * roi.width
+
+            return Frame(
+                width=2560,
+                height=1440,
+                timestamp_s=ts,
+                pixel_format="callable",
+                row_sampler=_sampler,
+                metadata={"in_battle": True, "is_paused": True},
+            )
+
+        # Fresh start f=0..40 (includes plateau raw=559 at f=36 & f=37), every step observed while paused
+        cw = 0
+        for f_idx in range(42):
+            oc = 540 + f_idx
+            raw = max(0, int(round(bar_w * (oc / 1140.0) - bar_off)))
+            if f_idx >= 5:
+                cw = (cw + 2) % 240
+            # Hold 2 ticks per step to simulate pause between T presses
+            r = clock.tick(_make_paused(raw, cw))
+            r2 = clock.tick(_make_paused(raw, cw))
+            self.assertEqual(r.total_frame, f_idx, f"step f={f_idx} oc={oc} raw={raw} note={r.note}")
+            self.assertEqual(r2.total_frame, f_idx, f"hold f={f_idx} oc={oc} raw={raw} note={r2.note}")
+
+        # Continue through peak (oc=1140), 60f falling, 3f empty trough (oc=0,1,2), and cycle 1 start (oc=3..10)
+        for f_idx in range(42, 675):
+            oc = (540 + f_idx) % 1200
+            p = (oc / 1140.0) if oc <= 1140 else ((1200 - oc) / 60.0)
+            raw = max(0, int(round(bar_w * p - bar_off)))
+            cw = (cw + 2) % 240
+            r = clock.tick(_make_paused(raw, cw))
+            self.assertEqual(r.total_frame, f_idx, f"wrap f={f_idx} oc={oc} raw={raw} note={r.note}")
+            self.assertFalse(r.is_flaky)
+
+    def test_flaky_auto_recovers_across_peak_falling_cycle_wrap_blinks_and_t_steps(self) -> None:
+        profile = resolve_profile("emulator_1440p")
+        bar_w = profile.lut.nominal_bar_width or 1109.333333
+        bar_off = profile.lut.nominal_bar_offset
+
+        def _raw_for_oc(oc: int) -> int:
+            oc_m = oc % 1200
+            p = (oc_m / 1140.0) if oc_m <= 1140 else ((1200 - oc_m) / 60.0)
+            return max(0, int(round(bar_w * p - bar_off)))
+
+        def _make_frame(raw_red: int, white_dp: int, ts: float, *, paused: bool = False) -> Frame:
+            def _sampler(roi: Rect) -> list[tuple[int, int, int]]:
+                if roi == profile.seal_bar_roi:
+                    rgb = (126, 41, 8) if paused else (252, 83, 17)
+                    return [rgb] * raw_red + [(5, 6, 7)] * max(0, roi.width - raw_red)
+                if roi == profile.cost_bar_roi:
+                    return [(255, 255, 255)] * white_dp + [(65, 65, 65)] * max(0, roi.width - white_dp)
+                return [(5, 6, 7)] * roi.width
+
+            return Frame(
+                width=2560,
+                height=1440,
+                timestamp_s=ts,
+                pixel_format="callable",
+                row_sampler=_sampler,
+                metadata={"in_battle": True, "is_paused": paused},
+            )
+
+        # Case 1: Occlusion in RISING -> crosses peak -> recovers cleanly in FALLING (<=3 frames)
+        clock = OrangeClock(profile)
+        ts = 0.0
+        cw = 20
+        for f in range(580):  # oc=540..1119
+            ts += 1.0 / 30.0
+            cw = (cw + 2) % 240
+            clock.tick(_make_frame(_raw_for_oc(540 + f), cw, ts))
+        # Full occlusion across peak (f=580..615 -> oc=1120..1155), with white bar slightly drifting
+        for f in range(580, 615):
+            ts += 1.0 / 30.0
+            cw = (cw + 2) % 240
+            r = clock.tick(_make_frame(0, cw, ts))
+        self.assertTrue(r.is_flaky)
+        # Red bar returns in FALLING (oc=1155..1165): must recover cleanly within <=4 frames!
+        recovered_at = None
+        for f in range(615, 625):
+            ts += 1.0 / 30.0
+            cw = (cw + 2) % 240
+            r = clock.tick(_make_frame(_raw_for_oc(540 + f), cw, ts))
+            if not r.is_flaky:
+                recovered_at = f
+                self.assertEqual(r.total_frame, f)
+                self.assertEqual(r.direction.value, "falling")
+                break
+        self.assertIsNotNone(recovered_at)
+        self.assertLessEqual(recovered_at - 615, 4)  # type: ignore[operator]
+
+        # Case 2: Long occlusion from RISING (oc=850) across peak+falling+trough -> recovers in Cycle 1 RISING!
+        clock2 = OrangeClock(profile)
+        ts = 0.0
+        cw = 20
+        for f in range(310):  # oc=540..849
+            ts += 1.0 / 30.0
+            cw = (cw + 2) % 240
+            clock2.tick(_make_frame(_raw_for_oc(540 + f), cw, ts))
+        # Full occlusion for 450 frames (f=310..760 -> oc=850..C1:100), including a fake orange spike
+        for f in range(310, 760):
+            ts += 1.0 / 30.0
+            cw = (cw + 2) % 240
+            spike = 1090 if f == 758 else 0
+            r = clock2.tick(_make_frame(spike, cw, ts))
+        self.assertTrue(r.is_flaky)
+        # Reappears in Cycle 1 RISING (oc=100..120), with a 1-frame blink at f=762
+        recovered2 = False
+        for f in range(760, 780):
+            ts += 1.0 / 30.0
+            cw = (cw + 2) % 240
+            raw = 0 if f == 762 else _raw_for_oc(540 + f)
+            r = clock2.tick(_make_frame(raw, cw, ts))
+            if not r.is_flaky:
+                recovered2 = True
+                self.assertEqual(r.cycle, 1)
+                self.assertEqual(r.total_frame, f)
+                break
+        self.assertTrue(recovered2)
+        # Verify subsequent frames advance +1 strictly with zero drops!
+        for f in range(r.total_frame + 1, r.total_frame + 15):  # type: ignore[operator]
+            ts += 1.0 / 30.0
+            cw = (cw + 2) % 240
+            r_next = clock2.tick(_make_frame(_raw_for_oc(540 + f), cw, ts))
+            self.assertFalse(r_next.is_flaky)
+            self.assertEqual(r_next.total_frame, f)
+
+        # Case 3: Occlusion in mid-FALLING (oc=1160) -> recovers in Cycle 1 RISING under paused T-stepping!
+        clock3 = OrangeClock(profile)
+        ts = 0.0
+        cw = 20
+        for f in range(620):  # oc=540..1159 (mid-FALLING!)
+            ts += 1.0 / 30.0
+            cw = (cw + 2) % 240
+            clock3.tick(_make_frame(_raw_for_oc(540 + f), cw, ts))
+        for f in range(620, 700):  # occluded across trough into Cycle 1 oc=40
+            ts += 1.0 / 30.0
+            cw = (cw + 2) % 240
+            r = clock3.tick(_make_frame(0, cw, ts))
+        self.assertTrue(r.is_flaky)
+        # Now user steps with key T (paused=True on each capture!)
+        recovered3 = False
+        for f in range(700, 720):
+            ts += 0.2
+            cw = (cw + 2) % 240
+            r = clock3.tick(_make_frame(_raw_for_oc(540 + f), cw, ts, paused=True))
+            if not r.is_flaky:
+                recovered3 = True
+                self.assertEqual(r.cycle, 1)
+                self.assertEqual(r.total_frame, f)
+                break
+        self.assertTrue(recovered3)
 
     def test_dock_position_and_prefs_roundtrip(self) -> None:
         win = Rect(x=100, y=50, width=1280, height=720)
@@ -217,6 +419,28 @@ class TestRulerWorkerAndDocking(unittest.TestCase):
         self.assertEqual(compute_dock_position(win, 300, 120, corner="top_right"), (1064, 66))
         self.assertEqual(compute_dock_position(win, 300, 120, corner="bottom_left"), (116, 634))
         self.assertEqual(compute_dock_position(win, 300, 120, corner="bottom_right"), (1064, 634))
+
+        # Minimized Win32 sentinel (-32000, -32000) or oversized render_wnd must clamp onto visible monitor
+        primary = Rect(x=0, y=0, width=1920, height=1040)
+        minimized = Rect(x=-32000, y=-32000, width=160, height=28)
+        self.assertEqual(
+            compute_dock_position(minimized, 300, 120, corner="top_right", work_areas=[primary]),
+            (48, 48),
+        )
+        oversized = Rect(x=0, y=0, width=2560, height=1440)
+        ox, oy = compute_dock_position(oversized, 300, 120, corner="top_right", work_areas=[primary])
+        self.assertGreaterEqual(ox, 0)
+        self.assertLessEqual(ox + 300, primary.right)
+        self.assertGreaterEqual(oy, 0)
+        self.assertLessEqual(oy + 120, primary.bottom)
+
+        # Multi-monitor negative-x left display stays on that display
+        left_mon = Rect(x=-1920, y=0, width=1920, height=1040)
+        self.assertEqual(
+            clamp_overlay_position(-1800, 40, 300, 120, [primary, left_mon]),
+            (-1800, 40),
+        )
+        self.assertFalse(rect_intersects_any(Rect(x=-32000, y=-32000, width=300, height=120), [primary]))
 
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "ui_state.json"
@@ -233,6 +457,42 @@ class TestRulerWorkerAndDocking(unittest.TestCase):
             prefs.save(path)
             loaded = OverlayPrefs.load(path)
             self.assertEqual(loaded, prefs)
+
+    @unittest.skipUnless(is_tkinter_available(), "Tkinter not installed")
+    def test_tk_overlay_recovers_offscreen_saved_position(self) -> None:
+        profile = resolve_profile("emulator_1440p")
+        replay = SyntheticSealReplayBackend(
+            SyntheticScenario(
+                resolution=profile.native_resolution,
+                full_px=profile.lut.native_full_px,
+                start_oc=profile.lut.entry_offset,
+                total_ticks=60,
+                hz=60.0,
+            ),
+            seal_roi=profile.seal_bar_roi,
+            cost_roi=profile.cost_bar_roi,
+            loop=True,
+        )
+        engine = RulerEngine(profile, replay, auto_load_local_lut=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            state_file = Path(tmp) / "ui_state.json"
+            OverlayPrefs(x=-32000, y=-32000).save(state_file)
+            ov = TkCostRulerOverlay(
+                engine,
+                refresh_hz=60.0,
+                api_port=0,
+                state_path=state_file,
+                auto_reconnect=False,
+            )
+            rc = ov.run(auto_close_ms=250)
+            self.assertEqual(rc, 0)
+            reloaded = OverlayPrefs.load(state_file)
+            self.assertIsNotNone(reloaded.x)
+            self.assertIsNotNone(reloaded.y)
+            self.assertGreaterEqual(reloaded.x, 0)  # type: ignore[arg-type]
+            self.assertGreaterEqual(reloaded.y, 0)  # type: ignore[arg-type]
+            log_file = Path(tmp) / "mumu_ruler.log"
+            self.assertTrue(log_file.is_file())
 
     @unittest.skipUnless(is_tkinter_available(), "Tkinter not installed")
     def test_tk_overlay_smoke_renders_and_closes_cleanly(self) -> None:

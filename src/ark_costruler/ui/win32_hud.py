@@ -18,6 +18,8 @@ SWP_NOSIZE = 0x0001
 SWP_NOMOVE = 0x0002
 SWP_NOACTIVATE = 0x0010
 SWP_FRAMECHANGED = 0x0020
+SWP_SHOWWINDOW = 0x0040
+SW_SHOWNOACTIVATE = 4
 
 # Win32 RegisterHotKey modifier & VK constants
 MOD_ALT = 0x0001
@@ -28,6 +30,36 @@ WM_QUIT = 0x0012
 
 VK_LEFT = 0x25
 VK_RIGHT = 0x27
+
+
+def _set_window_pos(hwnd: int, flags: int) -> bool:
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        user32.SetWindowPos.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_uint,
+        ]
+        user32.SetWindowPos.restype = ctypes.c_bool
+        return bool(
+            user32.SetWindowPos(
+                ctypes.c_void_p(int(hwnd)),
+                ctypes.c_void_p(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                int(flags),
+            )
+        )
+    except Exception:
+        return False
 
 
 def get_tk_root_hwnd(tk_root: object) -> int:
@@ -42,7 +74,10 @@ def get_tk_root_hwnd(tk_root: object) -> int:
         pass
     try:
         wid = int(tk_root.winfo_id())  # type: ignore[attr-defined]
-        parent = int(ctypes.windll.user32.GetParent(wid))
+        user32 = ctypes.windll.user32
+        user32.GetParent.argtypes = [ctypes.c_void_p]
+        user32.GetParent.restype = ctypes.c_void_p
+        parent = int(user32.GetParent(ctypes.c_void_p(wid)) or 0)
         return parent if parent else wid
     except Exception:
         return 0
@@ -56,6 +91,7 @@ def set_window_click_through(hwnd: int, enabled: bool) -> bool:
     is_64 = sys.maxsize > 2**32
     get_long = user32.GetWindowLongPtrW if is_64 else user32.GetWindowLongW
     set_long = user32.SetWindowLongPtrW if is_64 else user32.SetWindowLongW
+    get_long.argtypes = [ctypes.c_void_p, ctypes.c_int]
     get_long.restype = ctypes.c_ssize_t
     set_long.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
     set_long.restype = ctypes.c_ssize_t
@@ -66,35 +102,29 @@ def set_window_click_through(hwnd: int, enabled: bool) -> bool:
     else:
         new_style = (style | WS_EX_LAYERED | WS_EX_TOOLWINDOW) & ~WS_EX_TRANSPARENT
     set_long(ctypes.c_void_p(hwnd), GWL_EXSTYLE, new_style)
-    user32.SetWindowPos(
-        ctypes.c_void_p(hwnd),
-        ctypes.c_void_p(HWND_TOPMOST),
-        0,
-        0,
-        0,
-        0,
-        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+    return _set_window_pos(
+        hwnd,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
     )
-    return True
+
+
+def show_window_topmost(hwnd: int) -> bool:
+    """Ensure a Win32 HUD window is shown and placed in the topmost band without stealing focus."""
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        user32.ShowWindow.restype = ctypes.c_bool
+        user32.ShowWindow(ctypes.c_void_p(int(hwnd)), SW_SHOWNOACTIVATE)
+    except Exception:
+        pass
+    return _set_window_pos(hwnd, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)
 
 
 def reinforce_topmost(hwnd: int) -> bool:
     """Gently re-assert ``HWND_TOPMOST`` without stealing focus from MuMu 12."""
-    if sys.platform != "win32" or not hwnd:
-        return False
-    try:
-        ctypes.windll.user32.SetWindowPos(
-            ctypes.c_void_p(hwnd),
-            ctypes.c_void_p(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        )
-        return True
-    except Exception:
-        return False
+    return _set_window_pos(hwnd, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
 
 
 class GlobalHotkeyManager:

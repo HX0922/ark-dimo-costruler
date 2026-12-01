@@ -79,7 +79,7 @@ class OverlayViewModel:
         period = self.engine.clock.lut.period_frames
 
         total_frame = snapshot.adjusted_total_frame
-        timecode_text = frames_to_game_sec_frame(total_frame)
+        timecode_text = frames_to_game_sec_frame(total_frame, display_mode=self.engine.display_mode)
         frame_text = f"F {total_frame:d}" if total_frame is not None else "F ----"
 
         disp_oc, disp_total = format_cycle_display(reading.oc, period, self.engine.display_mode)

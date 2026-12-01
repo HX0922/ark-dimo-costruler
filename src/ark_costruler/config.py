@@ -36,6 +36,10 @@ class LutConfig:
     native_full_px: int = 1108
     entry_offset: int = 541
     period_frames: int = 1200
+    rise_frames: int = 1139
+    peak_frames: int = 1
+    nominal_bar_width: float | None = None
+    nominal_bar_offset: float = 0.0
     local_lut_path: str = "data/local_luts/default.json"
 
 
@@ -200,6 +204,14 @@ def load_profile(path: str | Path) -> ProfileConfig:
             native_full_px=int(lut_raw.get("native_full_px", 1108)),
             entry_offset=int(lut_raw.get("entry_offset", 541)),
             period_frames=int(lut_raw.get("period_frames", 1200)),
+            rise_frames=int(lut_raw.get("rise_frames", 1139)),
+            peak_frames=int(lut_raw.get("peak_frames", 1)),
+            nominal_bar_width=(
+                float(lut_raw["nominal_bar_width"])
+                if lut_raw.get("nominal_bar_width") is not None
+                else None
+            ),
+            nominal_bar_offset=float(lut_raw.get("nominal_bar_offset", 0.0)),
             local_lut_path=str(lut_raw.get("local_lut_path", f"data/local_luts/{raw['name']}.json")),
         ),
         solver=SolverConfig(

@@ -70,6 +70,13 @@ class SealBarLUT:
             return self.fall_oc[clamped]
         return self.rise_oc[clamped]
 
+    def rising_plateau_span(self, fill_px: int) -> int:
+        """Return how many consecutive logical frames map to ``fill_px`` during rising (>=1)."""
+        clamped = clamp(int(fill_px), 0, self.full_px)
+        if clamped >= self.full_px:
+            return 1
+        return max(1, self.rise_oc[clamped + 1] - self.rise_oc[clamped])
+
     def to_dict(self) -> dict[str, object]:
         return {
             "version": 1,
@@ -115,14 +122,32 @@ def nominal_fill_px_for_oc(
     period_frames: int = PERIOD_FRAMES,
     rise_frames: int = RISE_FRAMES,
     peak_frames: int = PEAK_FRAMES,
+    bar_width: float | None = None,
+    bar_offset: float = 0.0,
+    scan_pad: int = 2,
 ) -> int:
-    """Ideal piecewise-linear signal model matching the technical report.
+    """Ideal piecewise-linear signal model matching the technical report & Unity Canvas scaling.
 
-    - Rising:  0..rise_frames (inclusive of reaching full_px at oc=rise_frames)
-    - Peak:    holds full_px for peak_frames
-    - Falling: linearly drops to 0 across remaining frames until period_frames - 1
+    When ``bar_width`` is provided (e.g. ``1109.333333`` = ``832 * 4/3`` for 2K MuMu 12 with
+    ``rise_frames=1140, peak_frames=0, bar_offset=2.0``), computes the exact Unity sub-pixel
+    rounding ``raw = max(0, round(bar_width * progress - bar_offset))`` and adds ``scan_pad``
+    for non-zero reads.
     """
     oc_mod = oc % period_frames
+    if bar_width is not None:
+        if oc_mod <= rise_frames:
+            progress = oc_mod / max(1, rise_frames)
+        elif oc_mod < rise_frames + peak_frames:
+            progress = 1.0
+        else:
+            fall_start = rise_frames + peak_frames
+            fall_span = max(1, period_frames - fall_start)
+            progress = max(0.0, (period_frames - oc_mod) / fall_span)
+        raw = max(0, int(round(bar_width * progress - bar_offset)))
+        if raw <= 0:
+            return 0
+        return clamp(raw + scan_pad, 0, full_px)
+
     if oc_mod <= rise_frames:
         return int(round(full_px * (oc_mod / rise_frames)))
     if oc_mod < rise_frames + peak_frames:
@@ -222,6 +247,9 @@ def build_nominal_lut(
     period_frames: int = PERIOD_FRAMES,
     rise_frames: int = RISE_FRAMES,
     peak_frames: int = PEAK_FRAMES,
+    bar_width: float | None = None,
+    bar_offset: float = 0.0,
+    scan_pad: int = 2,
     entry_offset: int = ORANGE_ENTRY_OFFSET,
     native_width: int = 2560,
     native_height: int = 1440,
@@ -236,6 +264,9 @@ def build_nominal_lut(
                 period_frames=period_frames,
                 rise_frames=rise_frames,
                 peak_frames=peak_frames,
+                bar_width=bar_width,
+                bar_offset=bar_offset,
+                scan_pad=scan_pad,
             )
         )
         for oc in range(period_frames)
