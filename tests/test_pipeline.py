@@ -248,6 +248,70 @@ class TestStage4And5OcclusionEdgeCases(unittest.TestCase):
         self.assertEqual(results[3].source, ClockSource.ORANGE_FROZEN)
         self.assertEqual(results[3].total_frame, results[2].total_frame)
 
+    def test_quantization_plateau_smooth_advance_and_post_occlusion_reanchor(self) -> None:
+        """1080p/30Hz integer-pixel plateaus advance smoothly; post-occlusion requires CONFIRM_ADVANCE=8."""
+        lut_750 = build_nominal_lut(full_px=750)
+        fsm = DirectionStateMachine(armed_threshold_px=630, fall_drop_px=11, near_empty_px=18)
+        solver = MonotonicSolver(lut_750, fsm, confirm_advance=8)
+
+        # Anchor at 440px, hold 2 ticks on same integer pixel (normal 1080p plateau), then +1px
+        r0 = solver.observe([440], is_paused=False, hz=30.0)
+        r1 = solver.observe([440], is_paused=False, hz=30.0)
+        r2 = solver.observe([440], is_paused=False, hz=30.0)
+        r3 = solver.observe([441], is_paused=False, hz=30.0)
+        self.assertEqual(r1.note, "unpaused_zero_delta_hold")
+        self.assertEqual(r2.note, "unpaused_zero_delta_hold")
+        self.assertEqual(r3.note, "synced_advance")
+        self.assertGreater(r3.total_frame, r0.total_frame)  # type: ignore[operator]
+
+        # Now simulate genuine full occlusion -> recovery must wait for CONFIRM_ADVANCE=8 net advance
+        solver.observe([], is_paused=False, hz=30.0)
+        before_reanchor = solver.current_total_frame
+        assert before_reanchor is not None
+        # Static fake blob after occlusion (443px repeated 5 times) has net_advance=0 -> stays frozen
+        for _ in range(5):
+            r_fake = solver.observe([443], is_paused=False, hz=30.0)
+            self.assertEqual(r_fake.total_frame, before_reanchor)
+            self.assertTrue(r_fake.frozen)
+
+        # Real bar moving +1px per tick eventually accumulates >= 8 frames and commits
+        committed = False
+        for px in range(444, 456):
+            res = solver.observe([px], is_paused=False, hz=30.0)
+            if res.note == "reanchor_confirmed":
+                committed = True
+                break
+        self.assertTrue(committed)
+
+    def test_dimmed_seal_bar_auto_detects_pause_without_metadata(self) -> None:
+        """Real PC client dims seal orange from (252,83,17) to (126,41,8) during PAUSE."""
+        from ark_costruler.types import Frame
+
+        profile = resolve_profile("pc_1080p")
+        clock = OrangeClock(profile)
+
+        def _make_frame(orange_rgb: tuple[int, int, int], ts: float) -> Frame:
+            def _sampler(roi):
+                if roi == profile.seal_bar_roi:
+                    return [orange_rgb] * 440 + [DARK_BG_RGB] * (roi.width - 440)
+                return [DARK_BG_RGB] * roi.width
+
+            return Frame(
+                width=1920,
+                height=1080,
+                timestamp_s=ts,
+                pixel_format="callable",
+                row_sampler=_sampler,
+                metadata={},  # No metadata override: rely purely on pixel detection
+            )
+
+        r_paused = clock.tick(_make_frame((126, 41, 8), 0.0))
+        r_running = clock.tick(_make_frame((252, 83, 17), 0.033))
+        self.assertTrue(r_paused.in_battle)
+        self.assertTrue(r_paused.is_paused)
+        self.assertTrue(r_running.in_battle)
+        self.assertFalse(r_running.is_paused)
+
 
 if __name__ == "__main__":
     unittest.main()

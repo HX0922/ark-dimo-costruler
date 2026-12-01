@@ -1,4 +1,8 @@
-"""Windows PC client HWND discovery, Per-Monitor DPI awareness, and client-rect helpers."""
+"""Windows PC client HWND discovery, Per-Monitor DPI awareness, and client-rect helpers.
+
+Implemented with pure standard-library ``ctypes`` (Win32 ``user32.dll``) so it runs on
+Windows without requiring ``pywin32``.
+"""
 
 from __future__ import annotations
 
@@ -16,6 +20,7 @@ class PCWindowInfo:
     title: str
     pid: int
     client_rect: Rect
+    class_name: str = ""
 
     @property
     def resolution(self) -> Resolution:
@@ -30,13 +35,15 @@ class PCWindowLocator:
         *,
         title_patterns: Sequence[str] = ("明日方舟", "Arknights"),
         process_names: Sequence[str] = ("Arknights.exe",),
+        class_names: Sequence[str] = ("UnityWndClass",),
     ) -> None:
         self.title_patterns = tuple(title_patterns)
         self.process_names = tuple(process_names)
+        self.class_names = tuple(class_names)
 
     @staticmethod
     def ensure_dpi_awareness() -> bool:
-        """Enable Per-Monitor v2 DPI awareness on Windows so 2560x1440 isn't virtualized."""
+        """Enable Per-Monitor v2 DPI awareness on Windows so native pixels aren't virtualized."""
         if sys.platform != "win32":
             return False
         try:
@@ -51,43 +58,63 @@ class PCWindowLocator:
                 return False
 
     def find_windows(self) -> list[PCWindowInfo]:
-        """Enumerate visible top-level windows matching configured title patterns."""
+        """Enumerate visible top-level windows matching configured title/class filters."""
         if sys.platform != "win32":
             return []
 
+        import ctypes.wintypes as wt
+
         self.ensure_dpi_awareness()
-        try:
-            import win32gui  # type: ignore[import-not-found]
-            import win32process  # type: ignore[import-not-found]
-        except ImportError:
-            return []
+        user32 = ctypes.windll.user32
+        wnd_enum_proc = ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
 
         matches: list[PCWindowInfo] = []
 
-        def _enum_cb(hwnd: int, _extra: object) -> bool:
-            if not win32gui.IsWindowVisible(hwnd):
+        def _enum_cb(hwnd: int, _lparam: int) -> bool:
+            if not user32.IsWindowVisible(hwnd):
                 return True
-            title = win32gui.GetWindowText(hwnd) or ""
+
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length <= 0:
+                return True
+            title_buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, title_buf, length + 1)
+            title = title_buf.value
             if not any(pat.lower() in title.lower() for pat in self.title_patterns):
                 return True
-            left, top, right, bottom = win32gui.GetClientRect(hwnd)
-            width = right - left
-            height = bottom - top
+
+            cls_buf = ctypes.create_unicode_buffer(256)
+            user32.GetClassNameW(hwnd, cls_buf, 256)
+            cls_name = cls_buf.value
+
+            # Avoid matching browsers/editors whose window title merely mentions Arknights
+            if self.class_names and cls_name not in self.class_names:
+                return True
+
+            crect = wt.RECT()
+            user32.GetClientRect(hwnd, ctypes.byref(crect))
+            width = crect.right - crect.left
+            height = crect.bottom - crect.top
             if width <= 0 or height <= 0:
                 return True
-            screen_left, screen_top = win32gui.ClientToScreen(hwnd, (0, 0))
-            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+
+            origin = wt.POINT(0, 0)
+            user32.ClientToScreen(hwnd, ctypes.byref(origin))
+            pid = wt.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+
             matches.append(
                 PCWindowInfo(
-                    hwnd=hwnd,
+                    hwnd=int(hwnd),
                     title=title,
-                    pid=int(pid),
-                    client_rect=Rect(x=screen_left, y=screen_top, width=width, height=height),
+                    pid=int(pid.value),
+                    class_name=cls_name,
+                    client_rect=Rect(x=int(origin.x), y=int(origin.y), width=width, height=height),
                 )
             )
             return True
 
-        win32gui.EnumWindows(_enum_cb, None)
+        user32.EnumWindows(wnd_enum_proc(_enum_cb), 0)
         return matches
 
     def find_primary(self) -> PCWindowInfo | None:

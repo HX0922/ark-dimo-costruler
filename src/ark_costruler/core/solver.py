@@ -88,6 +88,7 @@ class MonotonicSolver:
         self._anchor_oc: int | None = None
         self._anchor_fill_px: int | None = None
         self._ticks_since_sync: int = 0
+        self._lost_sync: bool = False
 
         # Tentative re-anchor accumulator
         self._pending_start_frame: int | None = None
@@ -103,6 +104,7 @@ class MonotonicSolver:
         self._anchor_oc = None
         self._anchor_fill_px = None
         self._ticks_since_sync = 0
+        self._lost_sync = False
         self._clear_pending()
         self._traj_last_fill = None
 
@@ -230,6 +232,7 @@ class MonotonicSolver:
         self._anchor_fill_px = sol.fill_px
         self.fsm.apply(sol.fsm_snapshot)
         self._ticks_since_sync = 0
+        self._lost_sync = False
         self._traj_last_fill = sol.fill_px
         self._clear_pending()
 
@@ -258,6 +261,7 @@ class MonotonicSolver:
         self._ticks_since_sync += 1
 
         if not candidates:
+            self._lost_sync = True
             return self._keep_last("empty_candidates")
 
         cap_rise = max_forward_for(hz)
@@ -326,7 +330,8 @@ class MonotonicSolver:
                     best = cand
 
         if best is None:
-            # All candidates rejected: reset tentative pending counter on direction/occlusion disruption
+            # All candidates rejected: mark lost_sync and reset tentative pending counter
+            self._lost_sync = True
             if self._pending_latest is not None:
                 self._clear_pending()
             # Track raw leading candidate for shrink detection only while no valid match exists
@@ -369,8 +374,10 @@ class MonotonicSolver:
                 note="unpaused_zero_delta_hold",
             )
 
-        # Smooth synchronized tracking: directly commit small continuous forward steps
-        needs_reanchor = self._ticks_since_sync > 1 or best.delta > cap
+        # Smooth synchronized tracking: directly commit small continuous forward steps.
+        # Require 8-frame net-advance confirmation only after genuine occlusion/desync
+        # (_lost_sync) or when jumping more than a single-tick physical cap.
+        needs_reanchor = self._lost_sync or best.delta > cap
         if not needs_reanchor:
             self._commit(best)
             return SolverStepResult(

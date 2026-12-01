@@ -96,6 +96,7 @@ class OrangeClock:
         )
 
         candidates: list[int] = []
+        seal_row = []
         if native_ok:
             seal_row = extract_row_rgb(frame, self.profile.seal_bar_roi)
             candidates = extract_candidates(
@@ -105,7 +106,11 @@ class OrangeClock:
                 max_candidates=self.profile.solver.max_candidates,
             )
 
-        state = self.battle_detector.detect(frame, has_seal_candidates=bool(candidates))
+        state = self.battle_detector.detect(
+            frame,
+            has_seal_candidates=bool(candidates),
+            seal_row=seal_row,
+        )
 
         # Automatically reset state when leaving battle
         if not state.in_battle:

@@ -1,22 +1,27 @@
-"""Win32 PrintWindow / BitBlt fallback capture backend for windowed PC client."""
+"""Zero-dependency Win32 PrintWindow / BitBlt capture backend for official PC client."""
 
 from __future__ import annotations
 
-import importlib.util
+import ctypes
 import sys
 import time
-from typing import Sequence
+from typing import Any, Sequence
 
 from ark_costruler.capture.base import CaptureBackend, CaptureError
 from ark_costruler.capture.pc.window import PCWindowInfo, PCWindowLocator
 from ark_costruler.types import Frame, PlatformKind, TargetInfo
 
+PW_CLIENTONLY = 0x00000001
+PW_RENDERFULLCONTENT = 0x00000002
+BI_RGB = 0
+DIB_RGB_COLORS = 0
+
 
 class BitBltCaptureBackend(CaptureBackend):
-    """Win32 ``PrintWindow(PW_RENDERFULLCONTENT)`` / ``BitBlt`` client-area capture backend.
+    """Pure-``ctypes`` Win32 ``PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)`` backend.
 
-    Serves as a zero-DXGI fallback on Windows when WGC/DXGI cannot attach or when
-    capturing a windowed PC client underneath a transparent HUD overlay.
+    Works out of the box on Windows without ``pywin32`` or ``dxcam``, capturing the Arknights
+    PC client area directly even underneath transparent HUD overlays.
     """
 
     name = "bitblt"
@@ -35,14 +40,19 @@ class BitBltCaptureBackend(CaptureBackend):
             process_names=process_names,
         )
         self._window: PCWindowInfo | None = None
+        self._np: Any = None
+        try:
+            import numpy as np
+
+            self._np = np
+        except ImportError:
+            self._np = None
 
     @classmethod
     def is_available(cls) -> tuple[bool, str]:
         if sys.platform != "win32":
-            return False, "Win32 BitBlt capture requires Windows (win32)."
-        if importlib.util.find_spec("win32gui") is None:
-            return False, "Install pywin32 (`pip install -e .[pc]`) for BitBlt capture."
-        return True, "pywin32 available."
+            return False, "Win32 PrintWindow/BitBlt capture requires Windows (win32)."
+        return True, "Windows native ctypes PrintWindow available (zero external dependencies)."
 
     @classmethod
     def discover_targets(cls) -> list[TargetInfo]:
@@ -52,11 +62,11 @@ class BitBltCaptureBackend(CaptureBackend):
         return [
             TargetInfo(
                 target_id=f"pc-bitblt:{win.hwnd}",
-                title=f"{win.title} ({win.resolution.width}x{win.resolution.height})",
+                title=f"{win.title} [{win.class_name}] ({win.resolution.width}x{win.resolution.height})",
                 platform=PlatformKind.PC,
                 backend_name=cls.name,
                 resolution=win.resolution,
-                extra={"hwnd": win.hwnd, "pid": win.pid},
+                extra={"hwnd": win.hwnd, "pid": win.pid, "class_name": win.class_name},
             )
             for win in locator.find_windows()
         ]
@@ -74,45 +84,78 @@ class BitBltCaptureBackend(CaptureBackend):
             self._window = self.locator.find_primary()
 
         if self._window is None:
-            raise CaptureError("Arknights PC client window not found.")
+            raise CaptureError("Arknights PC client window (UnityWndClass) not found.")
 
     def grab_frame(self) -> Frame | None:
         if self._window is None:
             raise CaptureError("BitBltCaptureBackend is not started.")
 
-        import ctypes
+        import ctypes.wintypes as wt
 
-        import win32gui  # type: ignore[import-not-found]
-        import win32ui  # type: ignore[import-not-found]
-
+        user32 = ctypes.windll.user32
+        gdi32 = ctypes.windll.gdi32
         hwnd = self._window.hwnd
-        left, top, right, bottom = win32gui.GetClientRect(hwnd)
-        width = right - left
-        height = bottom - top
+
+        crect = wt.RECT()
+        if not user32.GetClientRect(hwnd, ctypes.byref(crect)):
+            return None
+        width = crect.right - crect.left
+        height = crect.bottom - crect.top
         if width <= 0 or height <= 0:
             return None
 
-        hwnd_dc = win32gui.GetWindowDC(hwnd)
-        mfc_dc = win32ui.CreateDCFromHandle(hwnd_dc)
-        save_dc = mfc_dc.CreateCompatibleDC()
-        bitmap = win32ui.CreateBitmap()
-        bitmap.CreateCompatibleBitmap(mfc_dc, width, height)
-        save_dc.SelectObject(bitmap)
+        class _BitmapInfoHeader(ctypes.Structure):
+            _fields_ = [
+                ("biSize", wt.DWORD),
+                ("biWidth", wt.LONG),
+                ("biHeight", wt.LONG),
+                ("biPlanes", wt.WORD),
+                ("biBitCount", wt.WORD),
+                ("biCompression", wt.DWORD),
+                ("biSizeImage", wt.DWORD),
+                ("biXPelsPerMeter", wt.LONG),
+                ("biYPelsPerMeter", wt.LONG),
+                ("biClrUsed", wt.DWORD),
+                ("biClrImportant", wt.DWORD),
+            ]
+
+        hdc_win = user32.GetDC(hwnd)
+        if not hdc_win:
+            return None
+        hdc_mem = gdi32.CreateCompatibleDC(hdc_win)
+        hbmp = gdi32.CreateCompatibleBitmap(hdc_win, width, height)
+        old_obj = gdi32.SelectObject(hdc_mem, hbmp)
         try:
-            # PW_CLIENTONLY (1) | PW_RENDERFULLCONTENT (2) = 3
-            ctypes.windll.user32.PrintWindow(hwnd, save_dc.GetSafeHdc(), 3)
-            raw_bgra = bitmap.GetBitmapBits(True)
+            ok = user32.PrintWindow(hwnd, hdc_mem, PW_CLIENTONLY | PW_RENDERFULLCONTENT)
+            if not ok:
+                return None
+
+            bmi = _BitmapInfoHeader()
+            bmi.biSize = ctypes.sizeof(_BitmapInfoHeader)
+            bmi.biWidth = width
+            bmi.biHeight = -height  # Top-down DIB
+            bmi.biPlanes = 1
+            bmi.biBitCount = 32
+            bmi.biCompression = BI_RGB
+
+            buf = ctypes.create_string_buffer(width * height * 4)
+            gdi32.GetDIBits(hdc_mem, hbmp, 0, height, buf, ctypes.byref(bmi), DIB_RGB_COLORS)
+            raw_bgra = buf.raw
         finally:
-            win32gui.DeleteObject(bitmap.GetHandle())
-            save_dc.DeleteDC()
-            mfc_dc.DeleteDC()
-            win32gui.ReleaseDC(hwnd, hwnd_dc)
+            gdi32.SelectObject(hdc_mem, old_obj)
+            gdi32.DeleteObject(hbmp)
+            gdi32.DeleteDC(hdc_mem)
+            user32.ReleaseDC(hwnd, hdc_win)
+
+        pixels: Any = raw_bgra
+        if self._np is not None:
+            pixels = self._np.frombuffer(raw_bgra, dtype=self._np.uint8).reshape((height, width, 4))
 
         return Frame(
             width=width,
             height=height,
             timestamp_s=time.perf_counter(),
-            pixels=raw_bgra,
+            pixels=pixels,
             pixel_format="bgra",
             metadata={"backend": self.name, "hwnd": hwnd},
         )
