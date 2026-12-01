@@ -19,6 +19,7 @@ class LutConfig:
     entry_offset: int = 541
     period_frames: int = 1200
     local_lut_path: str = "data/local_luts/default.json"
+    builtin_lut_path: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +101,9 @@ def load_profile(path: str | Path) -> ProfileConfig:
             entry_offset=int(lut_raw.get("entry_offset", 541)),
             period_frames=int(lut_raw.get("period_frames", 1200)),
             local_lut_path=str(lut_raw.get("local_lut_path", f"data/local_luts/{raw['name']}.json")),
+            builtin_lut_path=(
+                str(lut_raw["builtin_lut_path"]) if lut_raw.get("builtin_lut_path") else None
+            ),
         ),
         solver=SolverConfig(
             fill_gap_tol=int(solver_raw.get("fill_gap_tol", 12)),

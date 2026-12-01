@@ -8,6 +8,7 @@ from ark_costruler.core.color import extract_row_rgb
 from ark_costruler.core.costbar import CostBarFallback
 from ark_costruler.core.direction import DirectionStateMachine
 from ark_costruler.core.frontend import extract_candidates
+from ark_costruler.core.fusion import DualSourceFuser
 from ark_costruler.core.lut import SealBarLUT, build_nominal_lut, is_native_resolution
 from ark_costruler.core.solver import MonotonicSolver
 from ark_costruler.types import ClockReading, ClockSource, Direction, Frame
@@ -52,6 +53,7 @@ class OrangeClock:
             confirm_advance=profile.solver.confirm_advance,
         )
         self.costbar = costbar or CostBarFallback(profile.cost_bar_roi)
+        self.fuser = DualSourceFuser()
         self.battle_detector = battle_detector or BattleStateDetector(
             battle_indicator_roi=profile.battle_indicator_roi,
             pause_indicator_roi=profile.pause_indicator_roi,
@@ -67,6 +69,7 @@ class OrangeClock:
         """Reset per-battle timing state while keeping the active LUT."""
         self.solver.reset()
         self.costbar.reset()
+        self.fuser.reset()
         self.latest_frame = None
         self._seen_valid_fill_this_battle = False
         self._was_in_battle = False
@@ -161,14 +164,41 @@ class OrangeClock:
             )
 
         step = self.solver.observe(candidates, is_paused=state.is_paused, hz=hz)
-        if step.total_frame is not None:
-            self.latest_frame = step.total_frame
+        cb = self.costbar.read(frame)
+        costbar_px = cb.white_px if cb.total_px > 0 else None
+
+        fusion = self.fuser.update(
+            lut=self.lut,
+            seal_px=step.selected_px,
+            cycle=step.cycle,
+            direction=step.direction,
+            is_paused=state.is_paused,
+            frozen=step.frozen,
+            costbar_px=costbar_px,
+            costbar_total_px=cb.total_px,
+        )
+
+        fused_total = (
+            step.total_frame + fusion.subframe_offset
+            if step.total_frame is not None
+            else None
+        )
+        fused_oc = (
+            (step.oc + fusion.subframe_offset) % self.lut.period_frames
+            if step.oc is not None
+            else None
+        )
+        if fused_total is not None:
+            # Preserve strict monotonicity even across edge transitions
+            if self.latest_frame is None or fused_total >= self.latest_frame:
+                self.latest_frame = fused_total
 
         source = ClockSource.ORANGE_FROZEN if step.frozen else ClockSource.ORANGE_SEAL
+        note = "dual_source_subframe" if fusion.fusion_used and step.note == "unpaused_zero_delta_hold" else step.note
         return ClockReading(
             total_frame=self.latest_frame,
             source=source,
-            oc=step.oc,
+            oc=fused_oc,
             cycle=step.cycle,
             direction=step.direction,
             is_paused=state.is_paused,
@@ -177,5 +207,8 @@ class OrangeClock:
             selected_px=step.selected_px,
             net_advance=step.net_advance,
             ticks_since_sync=step.ticks_since_sync,
-            note=step.note,
+            subframe_offset=fusion.subframe_offset,
+            costbar_px=costbar_px,
+            fusion_used=fusion.fusion_used,
+            note=note,
         )

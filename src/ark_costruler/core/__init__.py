@@ -5,12 +5,15 @@ from ark_costruler.core.clock import OrangeClock
 from ark_costruler.core.direction import DirectionStateMachine
 from ark_costruler.core.engine import RulerEngine, RulerSnapshot
 from ark_costruler.core.frontend import extract_candidates, extract_runs
+from ark_costruler.core.fusion import DualSourceFuser, FusionResult
 from ark_costruler.core.lut import SealBarLUT, build_nominal_lut, is_native_resolution
 from ark_costruler.core.solver import MonotonicSolver
 
 __all__ = [
     "CalibrationResult",
     "DirectionStateMachine",
+    "DualSourceFuser",
+    "FusionResult",
     "MonotonicSolver",
     "OrangeClock",
     "RulerEngine",

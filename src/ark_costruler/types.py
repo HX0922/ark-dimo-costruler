@@ -127,4 +127,7 @@ class ClockReading:
     selected_px: int | None = None
     net_advance: int = 0
     ticks_since_sync: int = 0
+    subframe_offset: int = 0
+    costbar_px: int | None = None
+    fusion_used: bool = False
     note: str = ""

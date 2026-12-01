@@ -312,6 +312,84 @@ class TestStage4And5OcclusionEdgeCases(unittest.TestCase):
         self.assertTrue(r_running.in_battle)
         self.assertFalse(r_running.is_paused)
 
+    def test_dual_source_fuser_resolves_plateau_subframe_strictly_bounded(self) -> None:
+        """Secondary DP bar resolves +1 sub-frame inside red-bar pixel plateau without drift."""
+        from ark_costruler.core.fusion import DualSourceFuser
+
+        lut = build_nominal_lut(full_px=750)
+        # Find a rising pixel with span == 2 (maps to 2 consecutive logic frames)
+        plateau_px = next(px for px in range(100, 700) if lut.rise_pixel_span(px) == 2)
+        lo, hi = lut.rise_pixel_bounds(plateau_px)
+        self.assertEqual(hi - lo, 1)
+
+        fuser = DualSourceFuser()
+        # Tick 0: enters plateau_px -> offset 0
+        f0 = fuser.update(
+            lut=lut,
+            seal_px=plateau_px,
+            cycle=0,
+            direction=Direction.RISING,
+            is_paused=False,
+            frozen=False,
+            costbar_px=57,
+            costbar_total_px=162,
+        )
+        self.assertEqual(f0.subframe_offset, 0)
+
+        # Tick 1: red bar stays on plateau_px, DP bar +1px -> offset becomes 1 (hi)
+        f1 = fuser.update(
+            lut=lut,
+            seal_px=plateau_px,
+            cycle=0,
+            direction=Direction.RISING,
+            is_paused=False,
+            frozen=False,
+            costbar_px=58,
+            costbar_total_px=162,
+        )
+        self.assertEqual(f1.subframe_offset, 1)
+        self.assertTrue(f1.fusion_used)
+
+        # Tick 2: even if DP bar advances again on same red pixel, offset MUST stay clamped at 1
+        f2 = fuser.update(
+            lut=lut,
+            seal_px=plateau_px,
+            cycle=0,
+            direction=Direction.RISING,
+            is_paused=False,
+            frozen=False,
+            costbar_px=59,
+            costbar_total_px=162,
+        )
+        self.assertEqual(f2.subframe_offset, 1)
+
+        # Tick 3: red bar advances to plateau_px + 1 -> offset snaps back to 0 cleanly
+        f3 = fuser.update(
+            lut=lut,
+            seal_px=plateau_px + 1,
+            cycle=0,
+            direction=Direction.RISING,
+            is_paused=False,
+            frozen=False,
+            costbar_px=60,
+            costbar_total_px=162,
+        )
+        self.assertEqual(f3.subframe_offset, 0)
+        self.assertGreater(lut.rise_oc[plateau_px + 1], lo + 1 - 1)
+
+
+class TestGameTimecode10thSecond(unittest.TestCase):
+    def test_tenth_second_has_31_frames(self) -> None:
+        from ark_costruler.compat.timeline import frames_to_game_timecode, game_timecode_to_frames
+
+        self.assertEqual(frames_to_game_timecode(299), "00:09:29")
+        self.assertEqual(frames_to_game_timecode(300), "00:10:00")
+        self.assertEqual(frames_to_game_timecode(330), "00:10:30")
+        self.assertEqual(frames_to_game_timecode(331), "00:11:00")
+        self.assertEqual(frames_to_game_timecode(361), "00:12:00")
+        for f in (0, 29, 30, 299, 300, 329, 330, 331, 361, 1200):
+            self.assertEqual(game_timecode_to_frames(frames_to_game_timecode(f)), f)
+
 
 if __name__ == "__main__":
     unittest.main()

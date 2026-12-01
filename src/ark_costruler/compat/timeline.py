@@ -48,6 +48,53 @@ def timecode_to_frames(text: str, *, fps: int = DEFAULT_TIMELINE_FPS) -> int:
     return -total if negative else total
 
 
+def frames_to_game_timecode(frames: int | None) -> str:
+    """Convert absolute logic frames to Arknights in-game ``MM:SS:FF`` accounting for the 10th-second 31-frame quirk.
+
+    Per empirical game-engine rounding (docs/domain-mechanics.md §3):
+    - Seconds 0..9:  30 frames each (frames 0..299)
+    - Second 10:     31 frames (frames 300..330 -> 00:10:00 .. 00:10:30)
+    - Seconds 11+:   30 frames each (frame 331 -> 00:11:00, etc.)
+    """
+    if frames is None:
+        return "--:--:--"
+    sign = "-" if frames < 0 else ""
+    total = abs(int(frames))
+    if total < 300:
+        total_sec, ff = divmod(total, 30)
+    elif total <= 330:
+        total_sec, ff = 10, total - 300
+    else:
+        shifted = total - 331
+        total_sec = 11 + shifted // 30
+        ff = shifted % 30
+    mm, ss = divmod(total_sec, 60)
+    return f"{sign}{mm:02d}:{ss:02d}:{ff:02d}"
+
+
+def game_timecode_to_frames(text: str) -> int:
+    """Inverse of ``frames_to_game_timecode`` (accounting for the 10th-second 31-frame rounding)."""
+    raw = text.strip()
+    negative = raw.startswith("-")
+    if negative:
+        raw = raw[1:]
+    parts = [int(p) for p in raw.split(":")]
+    if len(parts) == 3:
+        mm, ss, ff = parts
+    elif len(parts) == 2:
+        mm, ss, ff = 0, parts[0], parts[1]
+    else:
+        raise ValueError(f"Invalid MM:SS:FF timecode: {text!r}")
+    total_sec = mm * 60 + ss
+    if total_sec < 10:
+        total = total_sec * 30 + ff
+    elif total_sec == 10:
+        total = 300 + ff
+    else:
+        total = 331 + (total_sec - 11) * 30 + ff
+    return -total if negative else total
+
+
 @dataclass(frozen=True, slots=True)
 class TimelineNode:
     """Compatible with ArknightsCostBarRuler timeline_tool JSON node schema."""

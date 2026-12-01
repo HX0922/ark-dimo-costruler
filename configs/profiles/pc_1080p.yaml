@@ -42,6 +42,7 @@ lut:
   native_full_px: 750
   entry_offset: 541
   period_frames: 1200
+  builtin_lut_path: "configs/lut/pc_1080p.json"
   local_lut_path: "data/local_luts/pc_1080p.json"
 
 solver:

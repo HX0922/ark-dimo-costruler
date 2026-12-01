@@ -5,7 +5,11 @@ from __future__ import annotations
 from typing import Any
 
 from ark_costruler import __version__
-from ark_costruler.compat.timeline import frames_to_timecode, timecode_to_frames
+from ark_costruler.compat.timeline import (
+    frames_to_game_timecode,
+    frames_to_timecode,
+    timecode_to_frames,
+)
 from ark_costruler.config import list_profiles
 from ark_costruler.core.engine import RulerEngine, RulerSnapshot
 from ark_costruler.types import ClockSource
@@ -147,6 +151,10 @@ def build_api_v2_snapshot(
             "direction": reading.direction.value,
             "candidatesPx": list(reading.candidates_px),
             "netAdvance": reading.net_advance,
+            "subframeOffset": reading.subframe_offset,
+            "costbarPx": reading.costbar_px,
+            "fusionUsed": reading.fusion_used,
+            "gameTime": frames_to_game_timecode(total_elapsed),
             "calibratedLut": snap.calibrated_lut,
             "note": reading.note,
         },

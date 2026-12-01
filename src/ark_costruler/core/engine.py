@@ -49,9 +49,16 @@ class RulerEngine:
 
         loaded_lut: SealBarLUT | None = None
         if auto_load_local_lut:
-            lut_path = Path(profile.lut.local_lut_path)
-            if lut_path.is_file():
-                loaded_lut = SealBarLUT.load(lut_path)
+            repo_root = Path(__file__).resolve().parents[3]
+            for raw_path in (profile.lut.local_lut_path, profile.lut.builtin_lut_path):
+                if not raw_path:
+                    continue
+                candidate = Path(raw_path)
+                if not candidate.is_file():
+                    candidate = repo_root / raw_path
+                if candidate.is_file():
+                    loaded_lut = SealBarLUT.load(candidate)
+                    break
 
         self.clock = clock or OrangeClock(profile, lut=loaded_lut)
         self._display_mode: str = display_mode

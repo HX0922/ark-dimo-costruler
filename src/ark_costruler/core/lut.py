@@ -70,6 +70,30 @@ class SealBarLUT:
             return self.fall_oc[clamped]
         return self.rise_oc[clamped]
 
+    def rise_pixel_bounds(self, fill_px: int) -> tuple[int, int]:
+        """Return inclusive ``(first_oc, last_oc)`` frame envelope for rising width ``fill_px``.
+
+        Enables bounded dual-source sub-frame disambiguation on multi-frame integer-pixel
+        plateaus without ever exceeding the pixel's true physical upper frame bound.
+        """
+        clamped = clamp(int(fill_px), 0, self.full_px)
+        start_oc = self.rise_oc[clamped]
+        if clamped < self.full_px:
+            # Find the next strictly greater rising oc to bound this pixel's plateau
+            next_oc = self.rise_oc[clamped + 1]
+            if next_oc > start_oc:
+                return (start_oc, next_oc - 1)
+            return (start_oc, start_oc)
+        # At full_px (peak), bound by the first falling frame - 1 (at least 1 frame)
+        fall_start = self.fall_oc[self.full_px]
+        end_oc = max(start_oc, fall_start - 1) if fall_start > start_oc else start_oc
+        return (start_oc, end_oc)
+
+    def rise_pixel_span(self, fill_px: int) -> int:
+        """Number of logic frames represented by integer rising width ``fill_px`` (>= 1)."""
+        lo, hi = self.rise_pixel_bounds(fill_px)
+        return max(1, hi - lo + 1)
+
     def to_dict(self) -> dict[str, object]:
         return {
             "version": 1,

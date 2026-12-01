@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 from typing import Sequence
@@ -15,6 +16,7 @@ from ark_costruler.capture.registry import (
 from ark_costruler.capture.replay import SyntheticScenario, SyntheticSealReplayBackend
 from ark_costruler.compat.api_server import CompatApiServer
 from ark_costruler.config import list_profiles, resolve_profile
+from ark_costruler.core.calibration import SelfCalibrator
 from ark_costruler.core.engine import RulerEngine
 from ark_costruler.types import PlatformKind
 from ark_costruler.ui.overlay import is_pyside6_available, launch_overlay
@@ -111,8 +113,33 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 def _cmd_calibrate(args: argparse.Namespace) -> int:
     profile = resolve_profile(args.profile)
+
+    if args.from_trace:
+        trace_raw = json.loads(Path(args.from_trace).read_text(encoding="utf-8"))
+        records = trace_raw.get("records", trace_raw) if isinstance(trace_raw, dict) else trace_raw
+        cal = SelfCalibrator(
+            period_frames=profile.lut.period_frames,
+            entry_offset=profile.lut.entry_offset,
+        )
+        pad = profile.solver.scan_pad
+        for rec in records:
+            raw_px = int(rec.get("raw", rec.get("raw_right", rec.get("fill_px", 0))))
+            t_s = float(rec.get("t", rec.get("wall_time_s", 0.0)))
+            fill_px = raw_px + pad if raw_px > 0 else 0
+            cal.add_sample(fill_px=fill_px, wall_time_s=t_s)
+        save_path = None if args.no_save else Path(profile.lut.local_lut_path)
+        result = cal.finalize(
+            resolution=profile.native_resolution,
+            profile_name=profile.name,
+            save_path=save_path,
+        )
+        print(result.message)
+        if result.ok and not args.no_save:
+            print(f"Saved LUT -> {profile.lut.local_lut_path}")
+        return 0 if result.ok else 1
+
     if args.backend == "replay":
-        # 2.5 cycles at 1 frame/tick so 2 full wraps are guaranteed cleanly
+        # 3 cycles at 1 frame/tick so 2 full wraps are guaranteed cleanly
         backend = _build_replay_backend(
             args.profile,
             total_ticks=profile.lut.period_frames * 3,
@@ -171,6 +198,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cal = sub.add_parser("calibrate", help="Run 2-cycle wall-clock self-calibration and save local LUT.")
     p_cal.add_argument("--profile", default="pc_1440p", help="Profile name or YAML path.")
     p_cal.add_argument("--backend", default="replay", help="Capture backend name.")
+    p_cal.add_argument("--from-trace", default=None, help="Offline JSON trace file to calibrate from.")
     p_cal.add_argument("--max-samples", type=int, default=5000, help="Safety cap on calibration samples.")
     p_cal.add_argument("--no-save", action="store_true", help="Do not write calibrated LUT JSON to disk.")
     p_cal.set_defaults(func=_cmd_calibrate)
