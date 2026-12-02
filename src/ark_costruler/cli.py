@@ -500,7 +500,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pc.add_argument(
         "--backend",
         default="auto",
-        help="PC capture backend: auto|bitblt|wgc|replay|dir_replay (auto prefers wgc if installed, else bitblt).",
+        help="PC capture backend: auto|bitblt|wgc|replay|dir_replay (auto prefers zero-copy bitblt, else wgc).",
     )
     p_pc.add_argument("--replay-dir", default=None, help="Image directory when --backend dir_replay.")
     p_pc.add_argument(

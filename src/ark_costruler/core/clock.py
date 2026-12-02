@@ -11,7 +11,8 @@ from ark_costruler.core.frontend import extract_candidates
 from ark_costruler.core.fusion import DualSourceFuser
 from ark_costruler.core.lut import SealBarLUT, build_nominal_lut, is_native_resolution
 from ark_costruler.core.solver import MonotonicSolver
-from ark_costruler.types import ClockReading, ClockSource, Direction, Frame
+from ark_costruler.core.subpixel import CursorSubpixelTracker
+from ark_costruler.types import ClockReading, ClockSource, Direction, Frame, PlatformKind
 
 
 class OrangeClock:
@@ -59,6 +60,10 @@ class OrangeClock:
         )
         self.costbar = costbar or CostBarFallback(profile.cost_bar_roi)
         self.fuser = DualSourceFuser()
+        self.cursor_subpixel = CursorSubpixelTracker(
+            profile.seal_bar_roi,
+            enabled=(profile.platform == PlatformKind.EMULATOR),
+        )
         self.battle_detector = battle_detector or BattleStateDetector(
             battle_indicator_roi=profile.battle_indicator_roi,
             pause_indicator_roi=profile.pause_indicator_roi,
@@ -79,6 +84,7 @@ class OrangeClock:
         self.solver.reset()
         self.costbar.reset()
         self.fuser.reset()
+        self.cursor_subpixel.reset()
         self.latest_frame = None
         self._seen_valid_fill_this_battle = False
         self._was_in_battle = False
@@ -305,12 +311,23 @@ class OrangeClock:
             self._plateau_assist_frames = 0
             cb_step = self.costbar.observe_step(frame, master_committed_delta=master_delta)
             costbar_px = cb_step.white_px if cb_step.total_px > 0 else None
+            # Seed cursor glow sub-pixel phase immediately on landing at any rising plateau pixel
+            # (active only on empirically verified 2K emulator profiles; disabled on PC profiles).
+            if (
+                step.selected_px is not None
+                and step.direction != Direction.FALLING
+                and self.lut.rising_plateau_span(step.selected_px) >= 2
+            ):
+                raw_right = max(0, step.selected_px - self.profile.solver.scan_pad)
+                self.cursor_subpixel.observe_plateau(frame, raw_right)
+            else:
+                self.cursor_subpixel.reset()
         else:
             cb = self.costbar.observe_step(frame)
             costbar_px = cb.white_px if cb.total_px > 0 else None
-            if self.latest_frame is not None and cb.step_frames > 0:
+            if self.latest_frame is not None:
                 if step.frozen:
-                    if not state.is_paused or step.note == "reanchor_pending":
+                    if cb.step_frames > 0 and (not state.is_paused or step.note == "reanchor_pending"):
                         # Master occluded or reanchor_pending without strong lock: bridge with white DP bar & mark Flaky
                         self.latest_frame += cb.step_frames
                         self._secondary_assist_frames += cb.step_frames
@@ -323,14 +340,24 @@ class OrangeClock:
                         else 1
                     )
                     if plateau_span >= 2 and self._plateau_assist_frames < (plateau_span - 1):
-                        # Exact LUT rising quantization plateau: white-bar forward step resolves the
-                        # 2-frame plateau even when a 33ms T-step has already re-paused.
-                        self.latest_frame += 1
-                        self._secondary_assist_frames += 1
-                        self._plateau_assist_frames += 1
-                        note = "costbar_assist_plateau"
+                        raw_right = max(0, (step.selected_px or 0) - self.profile.solver.scan_pad)
+                        sp = self.cursor_subpixel.observe_plateau(frame, raw_right)
+                        if sp.shifted_right:
+                            # Emulator 2K seal-bar own cursor glow shifted right +0.973px: resolves
+                            # all 31 rising plateaus even under 99 full DP, DP wraps, or 1/8 speed.
+                            self.latest_frame += 1
+                            self._secondary_assist_frames += 1
+                            self._plateau_assist_frames += 1
+                            note = "cursor_subpixel_plateau"
+                        elif cb.step_frames > 0:
+                            # White-bar plateau assist (used by PC profiles & when glow is occluded)
+                            self.latest_frame += 1
+                            self._secondary_assist_frames += 1
+                            self._plateau_assist_frames += 1
+                            note = "costbar_assist_plateau"
                     elif (
-                        not state.is_paused
+                        cb.step_frames > 0
+                        and not state.is_paused
                         and step.selected_px is not None
                         and step.selected_px >= self.lut.full_px - 1
                         and (plateau_span == 1 or step.selected_px == self.lut.full_px)

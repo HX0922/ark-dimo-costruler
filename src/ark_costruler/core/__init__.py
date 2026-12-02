@@ -8,9 +8,12 @@ from ark_costruler.core.frontend import extract_candidates, extract_runs
 from ark_costruler.core.fusion import DualSourceFuser, FusionResult
 from ark_costruler.core.lut import SealBarLUT, build_nominal_lut, is_native_resolution
 from ark_costruler.core.solver import MonotonicSolver
+from ark_costruler.core.subpixel import CursorSubpixelReading, CursorSubpixelTracker
 
 __all__ = [
     "CalibrationResult",
+    "CursorSubpixelReading",
+    "CursorSubpixelTracker",
     "DirectionStateMachine",
     "DualSourceFuser",
     "FusionResult",

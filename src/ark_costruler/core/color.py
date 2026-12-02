@@ -93,6 +93,53 @@ def extract_row_rgb(frame: Frame, roi: Rect) -> list[RGBPixel]:
     raise TypeError(f"Unsupported Frame.pixels type: {type(pixels).__name__}")
 
 
+def extract_patch_rgb(frame: Frame, roi: Rect) -> list[list[RGBPixel]]:
+    """Extract a 2D RGB pixel patch ``[row][col]`` for ``roi`` without external dependencies.
+
+    Returns an empty list for single-row ``row_sampler`` synthetic frames (where 2D glow
+    rows above/below the seal bar are not present).
+    """
+    if frame.pixels is None or frame.width <= 0 or frame.height <= 0:
+        return []
+
+    x0 = max(0, min(roi.x, frame.width))
+    x1 = max(x0, min(roi.right, frame.width))
+    y0 = max(0, min(roi.y, frame.height))
+    y1 = max(y0, min(roi.bottom, frame.height))
+    if x1 <= x0 or y1 <= y0:
+        return []
+
+    pixels: Any = frame.pixels
+    fmt = frame.pixel_format.lower()
+
+    if hasattr(pixels, "shape") and hasattr(pixels, "tolist"):
+        sub = pixels[y0:y1, x0:x1].tolist()
+        if fmt in ("bgr", "bgra"):
+            return [[(int(p[2]), int(p[1]), int(p[0])) for p in row] for row in sub]
+        return [[(int(p[0]), int(p[1]), int(p[2])) for p in row] for row in sub]
+
+    if hasattr(pixels, "crop") and hasattr(pixels, "convert"):
+        patch = pixels.crop((x0, y0, x1, y1)).convert("RGB")
+        flat = list(patch.getdata())
+        w = x1 - x0
+        return [flat[r * w : (r + 1) * w] for r in range(y1 - y0)]
+
+    if isinstance(pixels, (bytes, bytearray, memoryview)):
+        bpp = 4 if fmt in ("rgba", "bgra") else 3
+        stride = frame.width * bpp
+        rows: list[list[RGBPixel]] = []
+        for y in range(y0, y1):
+            row_start = y * stride
+            row_out: list[RGBPixel] = []
+            for x in range(x0, x1):
+                off = row_start + x * bpp
+                row_out.append(_reorder_channels(pixels[off], pixels[off + 1], pixels[off + 2], fmt))
+            rows.append(row_out)
+        return rows
+
+    return []
+
+
 def row_mean_brightness(row: PixelRow) -> float:
     """Compute average luma of an RGB scanline."""
     if not row:

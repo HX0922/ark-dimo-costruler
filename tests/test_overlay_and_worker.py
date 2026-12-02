@@ -413,6 +413,117 @@ class TestRulerWorkerAndDocking(unittest.TestCase):
                 break
         self.assertTrue(recovered3)
 
+    def test_cursor_subpixel_glow_resolves_2k_plateaus_without_costbar_and_ignores_pause_dim(self) -> None:
+        from ark_costruler.core.clock import OrangeClock
+        from ark_costruler.core.subpixel import CursorSubpixelTracker
+        from ark_costruler.types import Frame
+
+        profile = resolve_profile("emulator_1440p")
+        sroi = profile.seal_bar_roi
+        tracker = CursorSubpixelTracker(sroi)
+
+        # Strict platform isolation: PC 1440p (ui_scaler=0.9) must NOT inherit emulator sub-pixel criteria
+        pc_profile = resolve_profile("pc_1440p")
+        pc_clock = OrangeClock(pc_profile)
+        self.assertFalse(pc_clock.cursor_subpixel.enabled)
+
+        def _make_2k_frame(
+            raw_right: int,
+            *,
+            core_val: int,
+            bot_rows: list[list[int]],
+            top_rows: list[list[int]] | None = None,
+            flank_val: int = 16,
+            orange_rgb: tuple[int, int, int] = (252, 83, 17),
+            ts: float = 0.0,
+        ) -> Frame:
+            w, h = 2560, 1440
+            buf = bytearray(w * h * 3)
+            # Fill orange bar on seal_bar_roi.center_y
+            y_c = sroi.center_y
+            for x in range(sroi.x, sroi.x + raw_right):
+                off = (y_c * w + x) * 3
+                buf[off : off + 3] = bytes(orange_rgb)
+            # 4px neutral grey cursor core at x0 = sroi.x + raw_right
+            x0 = sroi.x + raw_right
+            for c in range(4):
+                off = (y_c * w + x0 + c) * 3
+                buf[off : off + 3] = bytes((core_val, core_val, core_val))
+            # Bottom glow rows y = sroi.bottom + 8..9 + flanking background columns
+            for r_idx, row_vals in enumerate(bot_rows):
+                yy = sroi.bottom + 8 + r_idx
+                for fx in (x0 - 2, x0 - 1, x0 + 4, x0 + 5):
+                    off = (yy * w + fx) * 3
+                    buf[off : off + 3] = bytes((flank_val, flank_val, flank_val))
+                for c, val in enumerate(row_vals):
+                    off = (yy * w + x0 + c) * 3
+                    buf[off : off + 3] = bytes((val, val, val))
+            if top_rows is not None:
+                for r_idx, row_vals in enumerate(top_rows):
+                    yy = sroi.y - 3 + r_idx
+                    for fx in (x0 - 2, x0 - 1, x0 + 4, x0 + 5):
+                        off = (yy * w + fx) * 3
+                        buf[off : off + 3] = bytes((flank_val, flank_val, flank_val))
+                    for c, val in enumerate(row_vals):
+                        off = (yy * w + x0 + c) * 3
+                        buf[off : off + 3] = bytes((val, val, val))
+            return Frame(
+                width=w,
+                height=h,
+                timestamp_s=ts,
+                pixels=bytes(buf),
+                pixel_format="rgb",
+                metadata={"in_battle": True, "is_paused": core_val < 180},
+            )
+
+        # 1. Exact live-measured Plateau #6 (raw=197) values from MuMu 12:
+        f1_run = _make_2k_frame(197, core_val=255, bot_rows=[[213, 203, 194, 191], [136, 124, 113, 109]], flank_val=16, ts=0.0)
+        f1_same = _make_2k_frame(197, core_val=255, bot_rows=[[213, 203, 194, 191], [136, 124, 113, 109]], flank_val=16, ts=0.011)
+        # 50%-dimmed PAUSE toggle on the SAME frame (must NOT false-trigger!)
+        f1_paused = _make_2k_frame(197, core_val=127, bot_rows=[[106, 101, 97, 95], [68, 62, 56, 54]], flank_val=8, orange_rgb=(126, 41, 8), ts=0.022)
+        # Plateau Frame 2 (paused T-step right-shift!)
+        f2_paused = _make_2k_frame(197, core_val=127, bot_rows=[[108, 106, 101, 97], [70, 68, 62, 56]], flank_val=8, orange_rgb=(126, 41, 8), ts=0.044)
+
+        self.assertFalse(tracker.observe_plateau(f1_run, 197).shifted_right)
+        self.assertFalse(tracker.observe_plateau(f1_same, 197).shifted_right)
+        self.assertFalse(tracker.observe_plateau(f1_paused, 197).shifted_right)
+        r_shift = tracker.observe_plateau(f2_paused, 197)
+        self.assertTrue(r_shift.shifted_right)
+        # Staying on Frame 2 must NOT double-trigger
+        self.assertFalse(tracker.observe_plateau(f2_paused, 197).shifted_right)
+
+        # 1b. Camera pan (flanking background jumps 8 -> 40) must NEVER false-trigger even if glow brightens!
+        tracker.reset()
+        self.assertFalse(tracker.observe_plateau(f1_paused, 197).shifted_right)
+        f_pan = _make_2k_frame(197, core_val=127, bot_rows=[[108, 106, 101, 97], [70, 68, 62, 56]], flank_val=40, orange_rgb=(126, 41, 8), ts=0.055)
+        self.assertFalse(tracker.observe_plateau(f_pan, 197).shifted_right)
+
+        # 2. Sharp vertical background edge (like live Plateau #5 raw=161 over 52->2 pillar):
+        tracker.reset()
+        bg = [52, 52, 3, 2]
+        a1 = [[0.835, 0.796, 0.762, 0.750], [0.535, 0.487, 0.444, 0.427]]
+        a2 = [[0.847, 0.835, 0.796, 0.762], [0.550, 0.535, 0.487, 0.443]]
+        b1 = [[int(round(a1[r][c] * 255 + (1 - a1[r][c]) * bg[c])) for c in range(4)] for r in range(2)]
+        b2 = [[int(round(a2[r][c] * 255 + (1 - a2[r][c]) * bg[c])) for c in range(4)] for r in range(2)]
+        self.assertFalse(tracker.observe_plateau(_make_2k_frame(161, core_val=255, bot_rows=b1), 161).shifted_right)
+        self.assertTrue(tracker.observe_plateau(_make_2k_frame(161, core_val=255, bot_rows=b2), 161).shifted_right)
+
+        # 3. End-to-end OrangeClock resolves Plateau #16 (raw=559, f=36..37) with ZERO white DP bar!
+        clock = OrangeClock(profile)
+        self.assertTrue(clock.cursor_subpixel.enabled)
+        r_pre = clock.tick(_make_2k_frame(558, core_val=255, bot_rows=[[213, 203, 194, 191], [136, 124, 113, 109]], flank_val=16, ts=0.0))
+        r_p1 = clock.tick(_make_2k_frame(559, core_val=255, bot_rows=[[213, 203, 194, 191], [136, 124, 113, 109]], flank_val=16, ts=0.033))
+        r_p1_hold = clock.tick(_make_2k_frame(559, core_val=127, bot_rows=[[106, 101, 97, 95], [68, 62, 56, 54]], flank_val=8, orange_rgb=(126, 41, 8), ts=0.050))
+        r_p2 = clock.tick(_make_2k_frame(559, core_val=127, bot_rows=[[108, 106, 101, 97], [70, 68, 62, 56]], flank_val=8, orange_rgb=(126, 41, 8), ts=0.067))
+        r_next = clock.tick(_make_2k_frame(560, core_val=127, bot_rows=[[108, 106, 101, 97], [70, 68, 62, 56]], flank_val=8, orange_rgb=(126, 41, 8), ts=0.100))
+        self.assertEqual(r_pre.total_frame, 35)
+        self.assertEqual(r_p1.total_frame, 36)
+        self.assertEqual(r_p1_hold.total_frame, 36)
+        self.assertEqual(r_p2.total_frame, 37)
+        self.assertEqual(r_p2.note, "cursor_subpixel_plateau")
+        self.assertEqual(r_p2.subframe_offset, 1)
+        self.assertEqual(r_next.total_frame, 38)
+
     def test_dock_position_and_prefs_roundtrip(self) -> None:
         win = Rect(x=100, y=50, width=1280, height=720)
         self.assertEqual(compute_dock_position(win, 300, 120, corner="top_left"), (116, 66))
@@ -522,6 +633,40 @@ class TestRulerWorkerAndDocking(unittest.TestCase):
             rc = ov.run(auto_close_ms=350)
             self.assertEqual(rc, 0)
             self.assertTrue(state_file.is_file())
+
+    @unittest.skipUnless(is_tkinter_available(), "Tkinter not installed")
+    def test_pc_1440p_tk_overlay_target_label_follow_and_log(self) -> None:
+        profile = resolve_profile("pc_1440p")
+        self.assertEqual(profile.capture.preferred_backends[0], "bitblt")
+        replay = SyntheticSealReplayBackend(
+            SyntheticScenario(
+                resolution=profile.native_resolution,
+                full_px=profile.lut.native_full_px,
+                start_oc=profile.lut.entry_offset,
+                total_ticks=60,
+                hz=60.0,
+            ),
+            seal_roi=profile.seal_bar_roi,
+            cost_roi=profile.cost_bar_roi,
+            loop=True,
+        )
+        engine = RulerEngine(profile, replay, auto_load_local_lut=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            state_file = Path(tmp) / "ui_state.json"
+            ov = TkCostRulerOverlay(
+                engine,
+                refresh_hz=60.0,
+                api_port=0,
+                state_path=state_file,
+                auto_reconnect=False,
+            )
+            self.assertEqual(ov._target_label, "PC")
+            # Regression test: toggling follow window must not raise AttributeError on _target_window_label
+            ov._toggle_follow_mumu()
+            ov._toggle_follow_mumu()
+            rc = ov.run(auto_close_ms=250)
+            self.assertEqual(rc, 0)
+            self.assertTrue((Path(tmp) / "pc_ruler.log").is_file())
 
 
 if __name__ == "__main__":

@@ -235,7 +235,13 @@ class RulerEngine:
                 cross_check_error_px=float("inf"),
                 message="Calibration was not started.",
             )
-        save_path = Path(self.profile.lut.local_lut_path) if save else None
+        save_path: Path | None = None
+        if save:
+            import sys
+
+            save_path = Path(self.profile.lut.local_lut_path)
+            if not save_path.is_absolute() and getattr(sys, "frozen", False):
+                save_path = Path(sys.executable).resolve().parent / save_path
         result = self._calibrator.finalize(
             resolution=self.profile.native_resolution,
             profile_name=self.profile.name,

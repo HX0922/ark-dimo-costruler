@@ -529,7 +529,8 @@ class TkCostRulerOverlay:
         if self.state_path is None:
             return
         try:
-            log_path = self.state_path.parent / "mumu_ruler.log"
+            log_name = "pc_ruler.log" if self.engine.profile.platform == PlatformKind.PC else "mumu_ruler.log"
+            log_path = self.state_path.parent / log_name
             log_path.parent.mkdir(parents=True, exist_ok=True)
             if log_path.exists() and log_path.stat().st_size > 262_144:
                 log_path.write_text("", encoding="utf-8")
@@ -867,7 +868,7 @@ class TkCostRulerOverlay:
                 checked=lambda _item: self.prefs.click_through,
             ),
             pystray.MenuItem(
-                f"Snap to {self._target_window_label()} Top-Right",
+                f"Snap to {self._target_label} Top-Right",
                 _post(lambda: self._snap_to_mumu("top_right")),
             ),
             pystray.MenuItem("Toggle Lap (Ctrl+Alt+L)", _post(self._cmd_toggle_lap)),
@@ -890,7 +891,7 @@ class TkCostRulerOverlay:
         self.prefs.follow_mumu = not self.prefs.follow_mumu
         if self.prefs.follow_mumu:
             self._snap_to_mumu("top_right", show_toast=False)
-            self._show_toast(f"Following {self._target_window_label()} window")
+            self._show_toast(f"Following {self._target_label} window")
         else:
             self._show_toast("Window follow off")
 
