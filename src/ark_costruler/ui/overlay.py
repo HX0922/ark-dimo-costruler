@@ -79,7 +79,7 @@ def launch_overlay(
         def __init__(self) -> None:
             super().__init__()
             self._drag_pos: QPoint | None = None
-            self.setWindowTitle("Arknights Seal Cost Ruler")
+            self.setWindowTitle("Arknights DiMo Cost Ruler")
             self.setWindowFlags(
                 Qt.WindowType.FramelessWindowHint
                 | Qt.WindowType.WindowStaysOnTopHint

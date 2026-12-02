@@ -174,7 +174,7 @@ class TkCostRulerOverlay:
         )
 
         self.root = root or tk.Tk()
-        self.root.title("Arknights Seal Cost Ruler")
+        self.root.title("Arknights DiMo Cost Ruler")
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
         self.root.attributes("-alpha", self.prefs.alpha)
@@ -877,7 +877,7 @@ class TkCostRulerOverlay:
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Exit", _post(self.close)),
         )
-        icon = pystray.Icon("ark-costruler", img, "Arknights Seal Cost Ruler", menu)
+        icon = pystray.Icon("ark-costruler", img, "Arknights DiMo Cost Ruler", menu)
         self._tray_icon = icon
 
         def _run_tray() -> None:

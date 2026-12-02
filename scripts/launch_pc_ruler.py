@@ -49,7 +49,7 @@ def _report_frozen_crash(exc: BaseException) -> None:
             import ctypes
 
             msg = f"启动失败：{exc}\n\n详细日志已写入：\n{log_path}"
-            ctypes.windll.user32.MessageBoxW(None, msg, "Arknights Seal Cost Ruler (PC)", 0x10)
+            ctypes.windll.user32.MessageBoxW(None, msg, "Arknights DiMo Cost Ruler (PC)", 0x10)
         except Exception:
             pass
 

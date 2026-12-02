@@ -638,7 +638,8 @@ class TestRulerWorkerAndDocking(unittest.TestCase):
     @unittest.skipUnless(is_tkinter_available(), "Tkinter not installed")
     def test_pc_1440p_tk_overlay_target_label_follow_and_log(self) -> None:
         profile = resolve_profile("pc_1440p")
-        self.assertEqual(profile.capture.preferred_backends[0], "dxgi")
+        self.assertEqual(profile.capture.preferred_backends, ("wgc", "bitblt"))
+        self.assertEqual(resolve_profile("pc_1080p").capture.preferred_backends, ("wgc", "bitblt"))
         replay = SyntheticSealReplayBackend(
             SyntheticScenario(
                 resolution=profile.native_resolution,
@@ -662,6 +663,7 @@ class TestRulerWorkerAndDocking(unittest.TestCase):
                 auto_reconnect=False,
             )
             self.assertEqual(ov._target_label, "PC")
+            self.assertEqual(ov.root.title(), "Arknights DiMo Cost Ruler")
             # Regression test: toggling follow window must not raise AttributeError on _target_window_label
             ov._toggle_follow_mumu()
             ov._toggle_follow_mumu()
@@ -753,6 +755,28 @@ class TestRulerWorkerAndDocking(unittest.TestCase):
             dxgi.start()
             self.assertEqual(dxgi.active_mode_label, "bitblt")
             dxgi.stop()
+
+        # Per-HWND WGC ROI frame builder and per-HWND BitBlt fallback
+        from ark_costruler.capture.pc.wgc import WgcCaptureBackend
+
+        wgc = WgcCaptureBackend(rois=(profile.seal_bar_roi, profile.cost_bar_roi))
+        wgc_frame = wgc._build_roi_frame(
+            2560,
+            1440,
+            {profile.seal_bar_roi: [(252, 83, 17)] * 4, profile.cost_bar_roi: [(255, 255, 255)] * 2},
+        )
+        self.assertEqual(wgc_frame.metadata["capture_mode"], "wgc_hwnd_roi")
+        self.assertEqual(extract_row_rgb(wgc_frame, profile.seal_bar_roi), [(252, 83, 17)] * 4)
+        with (
+            patch.object(WgcCaptureBackend, "is_available", return_value=(True, "ok")),
+            patch.object(wgc.locator, "find_primary", return_value=fake_win),
+            patch.object(wgc, "_init_wgc_for_hwnd", side_effect=CaptureError("WGC unavailable")),
+            patch("ark_costruler.capture.pc.wgc.BitBltCaptureBackend.start", return_value=None),
+            patch("ark_costruler.capture.pc.wgc.BitBltCaptureBackend.stop", return_value=None),
+        ):
+            wgc.start()
+            self.assertEqual(wgc.active_mode_label, "bitblt")
+            wgc.stop()
 
 
 if __name__ == "__main__":

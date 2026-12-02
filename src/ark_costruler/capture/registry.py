@@ -76,7 +76,7 @@ def create_backend(
     if key == "replay" and profile is not None:
         kwargs.setdefault("seal_roi", profile.seal_bar_roi)
         kwargs.setdefault("cost_roi", profile.cost_bar_roi)
-    elif key == "dxgi" and profile is not None:
+    elif key in ("wgc", "dxgi") and profile is not None:
         kwargs.setdefault("title_patterns", profile.capture.window_title_patterns)
         kwargs.setdefault("process_names", profile.capture.process_names)
         if not kwargs.get("full_frame", False):
@@ -89,7 +89,7 @@ def create_backend(
                     profile.pause_indicator_roi,
                 ),
             )
-    elif key in ("wgc", "bitblt") and profile is not None:
+    elif key == "bitblt" and profile is not None:
         kwargs.setdefault("title_patterns", profile.capture.window_title_patterns)
         kwargs.setdefault("process_names", profile.capture.process_names)
 
