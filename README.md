@@ -50,9 +50,15 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 
 ## Windows 真机接入后续步骤
 
-1. **PC 官方端一键启动（优先推荐 2560×1440）**：
-   - 双击 `launch_pc_ruler.bat`（默认启动 `pc_1440p` 悬浮窗 + API v2 `2606`，纯标准库 Tkinter + `ctypes` `PrintWindow` 零额外依赖；传 `--profile auto` 自动识别 2K/1080p，传 `--profile pc_1080p` 强制 1080p）。
+1. **PC 官方端一键启动（自动适配 2560×1440 / 1920×1080）**：
+   - 双击 `launch_pc_ruler.bat`（默认 `--profile auto` 自动识别 2K/1080p 悬浮窗 + API v2 `2606`，纯标准库 Tkinter + `ctypes` 零拷贝 `CreateDIBSection` ~59 Hz 零额外依赖；也可显式传 `--profile pc_1440p` 或 `--profile pc_1080p`）。
    - 命令行校验 2K/1080p ROI：`PYTHONPATH=src python -m ark_costruler probe-roi --profile pc_1440p --backend bitblt`。
+   - 纯只读被动采样脚本：`python scripts/record_pc_trace.py --duration 95`。
    - 打包单文件 PC 可执行程序：`python scripts/build_pc_dist.py`（产出 `dist/ark-dimo-costruler-pc.exe`）。
 2. **Emulator 模拟器端一键启动（推荐 MuMu 12 2560×1440）**：
    - 双击 `launch_mumu_ruler.bat` 或运行 `python scripts/build_emulator_dist.py`（产出 `dist/ark-dimo-costruler-emulator.exe`）。
+
+## TODO（实机校验待办）
+
+- [ ] **PC 1080p 实机跟帧与完整 2 圈被动采样核验**（`launch_pc_ruler.bat` + `python scripts/record_pc_trace.py --duration 95` 含可露希尔 `< 0` 1/8 速场景）。
+- [ ] **PC 1440p（2560×1440）异机实机 `probe-roi` 与 `998.4 px` vs `1000.0 px` 精确对齐**（核验后回填 `configs/profiles/pc_1440p.yaml` 并生成内置 LUT）。
