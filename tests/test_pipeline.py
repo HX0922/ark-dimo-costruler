@@ -380,6 +380,123 @@ class TestStage4And5OcclusionEdgeCases(unittest.TestCase):
         self.assertEqual(f3.subframe_offset, 0)
         self.assertGreater(lut.rise_oc[plateau_px + 1], lo + 1 - 1)
 
+    def test_static_mid_bar_artifact_during_falling_and_trough_never_causes_flaky(self) -> None:
+        """Regression (live PC 1440p 100s trace): static [431, 449] must not hijack FALLING or trough."""
+        lut = SealBarLUT.load(Path(__file__).resolve().parents[1] / "configs" / "lut" / "pc_1440p.json")
+        fsm = DirectionStateMachine(armed_threshold_px=840, fall_drop_px=14, near_empty_px=22)
+        solver = MonotonicSolver(lut, fsm, confirm_advance=8)
+
+        # Seed at C2 FALLING oc=1169 (raw=517)
+        solver._anchor_frame = 3029
+        solver._anchor_oc = 1169
+        solver._anchor_fill_px = 517
+        fsm.direction = Direction.FALLING
+        fsm.cycle = 2
+        fsm.last_fill_px = 517
+        solver._traj_last_fill = 517
+
+        # Exact live candidate sequence across 501->451->[occluded behind 431..449]->367..18->trough->4..18
+        seq = [
+            [431, 501], [431, 501], [431, 501],  # 3 captures at 60Hz (previously hijacked by 431!)
+            [431, 484], [431, 467], [431, 467], [431, 451], [431, 451],
+            [431, 449], [431, 449], [431, 449], [431, 449],  # brief 4-frame pass behind [431..449]
+            [367, 431, 449], [367, 431, 449],
+            [351, 431, 449], [334, 431, 449], [318, 431, 449], [301, 431, 449],
+            [284, 431, 449], [268, 431, 449], [251, 431, 449], [234, 431, 449],
+            [218, 431, 449], [201, 431, 449], [184, 431, 449], [168, 431, 449],
+            [151, 431, 449], [135, 431, 449], [118, 431, 449], [101, 431, 449],
+            [85, 431, 449], [68, 431, 449], [51, 431, 449], [431, 35, 449],
+            [431, 18, 449], [431, 18, 449],
+            # 3-frame natural empty trough with static [431, 449] still present!
+            [431, 449], [431, 449], [431, 449], [431, 449],
+            # Cycle 3 rising emerges cleanly at raw=4..18
+            [431, 449, 4], [431, 449, 5], [431, 449, 6], [431, 449, 7],
+            [431, 8, 449], [431, 9, 449], [431, 10, 449], [431, 11, 449],
+            [431, 12, 449], [431, 13, 449], [431, 14, 449], [431, 15, 449],
+            [431, 16, 449], [431, 17, 449], [431, 18, 449],
+        ]
+
+        prev_f = 3029
+        for idx, cands in enumerate(seq):
+            res = solver.observe(cands, is_paused=False, hz=60.0, dt_s=1.0 / 60.0)
+            self.assertFalse(res.frozen, f"unexpected freeze at step {idx} cands={cands} note={res.note}")
+            self.assertIsNotNone(res.total_frame)
+            assert res.total_frame is not None
+            self.assertGreaterEqual(res.total_frame, prev_f, f"backwards jump at step {idx}")
+            prev_f = res.total_frame
+
+        self.assertEqual(solver.fsm.cycle, 3)
+        self.assertEqual(solver.fsm.direction, Direction.RISING)
+        self.assertEqual(prev_f, 3079)
+
+    def test_desynced_falling_recovery_rejects_upward_rising_drift_and_switches_to_next_cycle(self) -> None:
+        """Regression: rising +1px/f bar must NOT walk across a 16.7px FALLING bucket for >10s."""
+        lut = SealBarLUT.load(Path(__file__).resolve().parents[1] / "configs" / "lut" / "pc_1440p.json")
+        fsm = DirectionStateMachine(armed_threshold_px=840, fall_drop_px=14, near_empty_px=22)
+        solver = MonotonicSolver(lut, fsm, confirm_advance=8)
+
+        # Force desynced state anchored at C2 FALLING oc=1174 (fill=431, F=3034) with lagging hint_frame
+        solver._anchor_frame = 3034
+        solver._anchor_oc = 1174
+        solver._anchor_fill_px = 431
+        fsm.direction = Direction.FALLING
+        fsm.cycle = 2
+        fsm.last_fill_px = 431
+        solver._lost_sync = True
+        solver._ticks_since_sync = 120
+        solver._lost_sync_elapsed_s = 2.5
+
+        confirmed_at: int | None = None
+        for step, px in enumerate(range(14, 38)):
+            res = solver.observe(
+                [px, 431, 449],
+                is_paused=False,
+                hz=60.0,
+                hint_frame=3040 + step,  # Deliberately lagging ~40 frames behind true C3 rising!
+                dt_s=1.0 / 30.0,
+            )
+            if res.note == "reanchor_confirmed":
+                confirmed_at = step
+                self.assertEqual(res.cycle, 3)
+                self.assertEqual(res.direction, Direction.RISING)
+                self.assertEqual(res.selected_px, px)
+                break
+
+        self.assertIsNotNone(confirmed_at)
+        self.assertLessEqual(confirmed_at, 14)  # type: ignore[arg-type]
+
+    def test_slow_capture_tick_cannot_commit_static_pending_candidate_and_2px_vfx_flare_blocked(self) -> None:
+        """Regression: slow 25Hz tick must not commit static pending; 2-px VFX flare must not confirm."""
+        lut = SealBarLUT.load(Path(__file__).resolve().parents[1] / "configs" / "lut" / "pc_1440p.json")
+        fsm = DirectionStateMachine(armed_threshold_px=840, fall_drop_px=14, near_empty_px=22)
+        solver = MonotonicSolver(lut, fsm, confirm_advance=8)
+
+        # 1. Slow 25Hz tick after entering reanchor_pending on static 431 (delta=4) must stay frozen
+        solver._anchor_frame = 3030
+        solver._anchor_oc = 1170
+        solver._anchor_fill_px = 501
+        fsm.direction = Direction.FALLING
+        fsm.cycle = 2
+        fsm.last_fill_px = 501
+        solver._ticks_since_sync = 3
+        r_pend = solver.observe([431], is_paused=False, hz=60.0, dt_s=1.0 / 60.0)
+        self.assertTrue(r_pend.frozen)
+        self.assertEqual(r_pend.note, "reanchor_pending")
+        r_slow = solver.observe([431], is_paused=False, hz=25.0, dt_s=0.04)
+        self.assertTrue(r_slow.frozen)
+        self.assertEqual(r_slow.total_frame, 3030)
+
+        # 2. Rising 2-pixel VFX flare (360 -> 366 -> 373 -> 374 -> 373 at 60Hz) must NOT confirm at 373
+        solver.reset()
+        r0 = solver.observe([360], is_paused=False, hz=60.0, dt_s=1.0 / 60.0)
+        f0 = r0.total_frame
+        assert f0 is not None
+        r1 = solver.observe([366], is_paused=False, hz=60.0, dt_s=1.0 / 60.0)
+        r2 = solver.observe([373], is_paused=False, hz=60.0, dt_s=1.0 / 60.0)
+        self.assertTrue(r1.frozen)
+        self.assertTrue(r2.frozen)
+        self.assertEqual(r2.total_frame, f0)
+
 
 class TestGameTimecode10thSecond(unittest.TestCase):
     def test_tenth_second_has_31_frames(self) -> None:

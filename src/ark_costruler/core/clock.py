@@ -229,10 +229,30 @@ class OrangeClock:
                 note=note,
             )
 
+        # Check if we are near the natural falling trough while paused so a 33ms T-step
+        # can still advance smoothly across the trough even when far-right static candidates exist.
+        near_trough_paused = (
+            state.is_paused
+            and self.solver.current_total_frame is not None
+            and (
+                (
+                    self.solver.fsm.direction == Direction.FALLING
+                    and self.solver.fsm.last_fill_px is not None
+                    and self.solver.fsm.last_fill_px <= self.solver.fsm.near_empty_px
+                )
+                or (
+                    self.solver.fsm.direction == Direction.RISING
+                    and self.solver._anchor_oc == 0
+                    and self.solver.fsm.last_fill_px == 0
+                )
+            )
+        )
+        cb_pre = self.costbar.observe_step(frame) if near_trough_paused else None
         step = self.solver.observe(
             candidates,
             is_paused=state.is_paused,
             hz=hz,
+            allow_paused_trough_step=(cb_pre is not None and cb_pre.step_frames > 0),
             hint_frame=self.latest_frame,
             dt_s=dt_s,
         )
@@ -318,7 +338,10 @@ class OrangeClock:
             self._flaky = False
             self._secondary_assist_frames = 0
             self._plateau_assist_frames = 0
-            cb_step = self.costbar.observe_step(frame, master_committed_delta=master_delta)
+            if cb_pre is not None:
+                cb_step = cb_pre
+            else:
+                cb_step = self.costbar.observe_step(frame, master_committed_delta=master_delta)
             costbar_px = cb_step.white_px if cb_step.total_px > 0 else None
             # Seed cursor sub-pixel phase immediately on landing at any rising plateau pixel
             if (
@@ -331,7 +354,7 @@ class OrangeClock:
             else:
                 self.cursor_subpixel.reset()
         else:
-            cb = self.costbar.observe_step(frame)
+            cb = cb_pre if cb_pre is not None else self.costbar.observe_step(frame)
             costbar_px = cb.white_px if cb.total_px > 0 else None
             if self.latest_frame is not None:
                 if step.frozen:
@@ -341,6 +364,12 @@ class OrangeClock:
                         self._secondary_assist_frames += cb.step_frames
                         self._flaky = True
                         note = "costbar_assist_occlusion"
+                elif step.note == "falling_trough_hold":
+                    if cb.step_frames > 0 and self._secondary_assist_frames < 2:
+                        step_add = min(cb.step_frames, 2 - self._secondary_assist_frames)
+                        self.latest_frame += step_add
+                        self._secondary_assist_frames += step_add
+                        note = "costbar_assist_trough"
                 elif step.note in ("unpaused_zero_delta_hold", "paused_hold"):
                     plateau_span = (
                         self.lut.rising_plateau_span(step.selected_px)
