@@ -284,15 +284,26 @@ class TestPc1080pEmpiricalCalibration(unittest.TestCase):
     def test_pc_1440p_profile_unity_4_3_model_and_cli_pc_hud_parser(self) -> None:
         profile = resolve_profile("pc_1440p")
         self.assertEqual(profile.native_resolution, Resolution(2560, 1440))
-        self.assertEqual(profile.lut.native_full_px, 1000)
-        self.assertEqual(profile.lut.nominal_bar_width, 1000.0)
+        self.assertEqual(profile.lut.native_full_px, 999)
+        self.assertAlmostEqual(profile.lut.nominal_bar_width or 0.0, 998.4, places=4)
+        self.assertAlmostEqual(profile.lut.nominal_bar_offset, 1.48, places=4)
+        self.assertEqual(profile.lut.builtin_lut_path, "configs/lut/pc_1440p.json")
         self.assertEqual(profile.lut.rise_frames, 1140)
         self.assertEqual(profile.lut.entry_offset, 540)
         self.assertEqual(profile.seal_bar_roi, Rect(782, 131, 1004, 12))
         self.assertEqual(profile.cost_bar_roi, Rect(2344, 1117, 216, 7))
 
+        # Built-in empirically calibrated pc_1440p LUT must autoload and match all live-verified plateaus
+        engine = RulerEngine(profile, SyntheticSealReplayBackend(), auto_load_local_lut=True)
+        lut = engine.clock.lut
+        self.assertTrue(lut.calibrated)
+        self.assertEqual(lut.full_px, 999)
+        self.assertEqual(lut.rising_plateau_span(473), 2)
+        for live_plateau_px in (417, 424, 431, 473, 529, 537, 670, 678, 783):
+            self.assertEqual(lut.rising_plateau_span(live_plateau_px), 2)
+
         # Drive OrangeClock across 1,250 frames on synthetic 2560x1440 PC frames (crossing peak & wrap)
-        clock = OrangeClock(profile)
+        clock = OrangeClock(profile, lut=lut)
         orange = (252, 83, 17)
         dark = (10, 10, 12)
         white = (255, 255, 255)
@@ -302,11 +313,11 @@ class TestPc1080pEmpiricalCalibration(unittest.TestCase):
             oc = (540 + step) % 1200
             fill = nominal_fill_px_for_oc(
                 oc,
-                full_px=1000,
+                full_px=999,
                 rise_frames=1140,
                 peak_frames=0,
-                bar_width=1000.0,
-                bar_offset=2.0,
+                bar_width=998.4,
+                bar_offset=1.48,
                 scan_pad=2,
             )
             raw_fill = max(0, fill - 2) if fill >= 2 else 0

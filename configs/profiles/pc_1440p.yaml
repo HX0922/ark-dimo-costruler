@@ -42,16 +42,19 @@ battle_indicator_roi:
   height: 53
 
 lut:
-  # Unity CanvasScaler 4/3 scaling of PC 1080p (750px -> 1000.0px):
+  # Empirically calibrated on live Arknights.exe PC 2560x1440 (ui_scaler=0.9, WGC per-HWND trace):
+  # - Verified 53 / 53 rising quantization plateaus (0 / 374 pixel error, 0 / 426 frame jumps)
+  # - Unity 1080p reference bar = 832px -> PC 1440p 0.9x physical width = 832 * 0.9 * 4/3 = 998.4px exact
   # - Rising: 1140 frames (38.000s, oc=0..1140), Falling: 60 frames (2.000s, oc=1141..1199)
-  # - raw_right(oc) = max(0, round(1000.0 * p(oc) - 2.0)), battle entry at oc=540 (18.000s)
-  native_full_px: 1000
+  # - raw_right(oc) = max(0, round(998.4 * p(oc) - 1.48)), battle entry at oc=540 (fill=473, 18.000s)
+  native_full_px: 999
   entry_offset: 540
   period_frames: 1200
   rise_frames: 1140
   peak_frames: 0
-  nominal_bar_width: 1000.0
-  nominal_bar_offset: 2.0
+  nominal_bar_width: 998.4
+  nominal_bar_offset: 1.48
+  builtin_lut_path: "configs/lut/pc_1440p.json"
   local_lut_path: "data/local_luts/pc_1440p.json"
 
 solver:

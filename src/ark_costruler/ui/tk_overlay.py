@@ -1048,12 +1048,19 @@ class TkCostRulerOverlay:
         elif st.is_calibrating:
             status_text = f"CAL {tel.calibration_cycles}/2 ({tel.calibration_samples} pts)"
         else:
-            lut_tag = "LUT:cal" if st.calibrated_lut else "LUT:nom"
-            hz_tag = f"{tel.capture_hz:.0f}Hz" if tel.capture_hz > 0.5 else "--Hz"
-            api_tag = f" · :{self.api_port}" if self.api_port > 0 else ""
-            ct_tag = " [PASS]" if self.prefs.click_through else ""
-            bname = getattr(self.engine.backend, "active_mode_label", self.engine.backend.name)
-            status_text = f"{bname} {hz_tag} · {lut_tag}{api_tag}{ct_tag}"
+            snap_now = self.engine.last_snapshot
+            if snap_now is not None and snap_now.reading.note == "non_native_resolution":
+                fw, fh = snap_now.frame_resolution
+                nw = self.engine.profile.native_resolution.width
+                nh = self.engine.profile.native_resolution.height
+                status_text = f"{fw}x{fh}≠{nw}x{nh} (需原生全屏/无边框)"
+            else:
+                lut_tag = "LUT:cal" if st.calibrated_lut else "LUT:nom"
+                hz_tag = f"{tel.capture_hz:.0f}Hz" if tel.capture_hz > 0.5 else "--Hz"
+                api_tag = f" · :{self.api_port}" if self.api_port > 0 else ""
+                ct_tag = " [PASS]" if self.prefs.click_through else ""
+                bname = getattr(self.engine.backend, "active_mode_label", self.engine.backend.name)
+                status_text = f"{bname} {hz_tag} · {lut_tag}{api_tag}{ct_tag}"
         self._cfg(self.status_label, text=status_text)
 
         if self._timeline_nodes:

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from ark_costruler.capture.base import CaptureBackend
 from ark_costruler.config import ProfileConfig
@@ -84,6 +85,37 @@ class RulerEngine:
         self._listeners: list[Callable[[RulerSnapshot], None]] = []
         self._calibrator: SelfCalibrator | None = None
         self._last_snapshot: RulerSnapshot | None = None
+        self._recent_trace: deque[dict[str, Any]] = deque(maxlen=4000)
+
+    def get_trace(self, *, changes_only: bool = False, limit: int = 2000) -> list[dict[str, Any]]:
+        """Return recent tick telemetry records for offline/live calibration diagnostics."""
+        items = list(self._recent_trace)
+        if changes_only:
+            filtered: list[dict[str, Any]] = []
+            prev_sig: tuple[Any, ...] | None = None
+            for rec in items:
+                sig = (
+                    rec["raw"],
+                    tuple(rec["cands"]),
+                    rec["cb"],
+                    rec["oc"],
+                    rec["cyc"],
+                    rec["F"],
+                    rec["dir"],
+                    rec["paused"],
+                    rec["flaky"],
+                    rec["note"],
+                )
+                if sig != prev_sig:
+                    filtered.append(rec)
+                    prev_sig = sig
+            items = filtered
+        if limit > 0 and len(items) > limit:
+            items = items[-limit:]
+        return items
+
+    def clear_trace(self) -> None:
+        self._recent_trace.clear()
 
     @property
     def last_snapshot(self) -> RulerSnapshot | None:
@@ -215,6 +247,25 @@ class RulerEngine:
             timestamp_s=frame.timestamp_s,
         )
         self._last_snapshot = snapshot
+        self._recent_trace.append(
+            {
+                "idx": self._sample_index,
+                "t": round(frame.timestamp_s, 4),
+                "w": frame.width,
+                "h": frame.height,
+                "raw": reading.selected_px,
+                "cands": list(reading.candidates_px),
+                "cb": reading.costbar_px,
+                "oc": reading.oc,
+                "cyc": reading.cycle,
+                "F": adjusted,
+                "dir": reading.direction.value,
+                "paused": reading.is_paused,
+                "flaky": reading.is_flaky,
+                "sub": reading.subframe_offset,
+                "note": reading.note,
+            }
+        )
         for cb in self._listeners:
             cb(snapshot)
         return snapshot

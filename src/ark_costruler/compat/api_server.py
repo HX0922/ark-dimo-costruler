@@ -6,14 +6,142 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
+from ark_costruler.capture.emulator.roi_probe import probe_frame_rois
 from ark_costruler.compat.api_protocol import (
     DEFAULT_API_HOST,
     DEFAULT_API_PORT,
     build_api_v2_snapshot,
     dispatch_api_command,
 )
+from ark_costruler.core.color import extract_patch_rgb, is_costbar_white, is_orange
 from ark_costruler.core.engine import RulerEngine
+from ark_costruler.core.frontend import extract_runs
+from ark_costruler.types import Frame, PlatformKind, Rect
+
+
+def _build_debug_probe(engine: RulerEngine) -> dict[str, Any]:
+    """Capture one full frame safely (without contending with live WGC D3D11 context) and inspect ROIs."""
+    profile = engine.profile
+    frame: Frame | None = None
+    capture_err: str | None = None
+
+    if profile.platform == PlatformKind.PC:
+        try:
+            from ark_costruler.capture.pc.bitblt import BitBltCaptureBackend
+
+            win = getattr(engine.backend, "_window", None)
+            hwnd = int(win.hwnd) if win is not None else getattr(engine.backend, "hwnd", None)
+            probe_be = BitBltCaptureBackend(
+                hwnd=hwnd,
+                title_patterns=profile.capture.window_title_patterns,
+                process_names=profile.capture.process_names,
+                copy_frame=True,
+            )
+            with probe_be:
+                frame = probe_be.grab_frame()
+        except Exception as exc:
+            capture_err = str(exc)
+    else:
+        try:
+            frame = engine.backend.grab_frame()
+        except Exception as exc:
+            capture_err = str(exc)
+
+    if frame is None:
+        return {"ok": False, "error": capture_err or "Failed to grab full probe frame."}
+
+    report = probe_frame_rois(frame, profile, auto_scan=True)
+
+    # Scan detailed rows around seal_bar_roi (y-12..bottom+14, x-80..right+80) to find exact bar edges
+    sroi = profile.seal_bar_roi
+    sx0 = max(0, sroi.x - 80)
+    sx1 = min(frame.width, sroi.right + 80)
+    sy0 = max(0, sroi.y - 12)
+    sy1 = min(frame.height, sroi.bottom + 14)
+    seal_patch = extract_patch_rgb(frame, Rect(sx0, sy0, sx1 - sx0, sy1 - sy0))
+    seal_rows_summary: list[dict[str, Any]] = []
+    for r_idx, row in enumerate(seal_patch):
+        y = sy0 + r_idx
+        runs = extract_runs(row, fill_gap_tol=12)
+        if runs:
+            abs_runs = [[sx0 + r.start, sx0 + r.right_edge, r.length] for r in runs[:4]]
+            sample_mid = row[(runs[0].start + runs[0].right_edge) // 2]
+            seal_rows_summary.append({"y": y, "runs_abs": abs_runs, "mid_rgb": list(sample_mid)})
+
+    # Scan detailed rows around cost_bar_roi (y-12..bottom+12, x-60..right)
+    croi = profile.cost_bar_roi
+    cx0 = max(0, croi.x - 60)
+    cx1 = min(frame.width, croi.right)
+    cy0 = max(0, croi.y - 12)
+    cy1 = min(frame.height, croi.bottom + 12)
+    cost_patch = extract_patch_rgb(frame, Rect(cx0, cy0, cx1 - cx0, cy1 - cy0))
+    cost_rows_summary: list[dict[str, Any]] = []
+    for r_idx, row in enumerate(cost_patch):
+        y = cy0 + r_idx
+        abs_runs = []
+        s_idx = None
+        last_w = -1
+        for x_i, px in enumerate(row):
+            if is_costbar_white(px):
+                if s_idx is None:
+                    s_idx = x_i
+                last_w = x_i
+            elif s_idx is not None and (x_i - last_w) > 2:
+                if (last_w - s_idx + 1) >= 4:
+                    abs_runs.append([cx0 + s_idx, cx0 + last_w + 1, last_w - s_idx + 1])
+                s_idx = None
+        if s_idx is not None and (last_w - s_idx + 1) >= 4:
+            abs_runs.append([cx0 + s_idx, cx0 + last_w + 1, last_w - s_idx + 1])
+        if abs_runs:
+            cost_rows_summary.append({"y": y, "runs_abs": abs_runs[:4]})
+
+    # Also compare live WGC cached seal_row if available
+    wgc_cached_runs: list[list[int]] | None = None
+    cached_rows = getattr(engine.backend, "_cached_rows", None)
+    if isinstance(cached_rows, dict) and sroi in cached_rows:
+        w_runs = extract_runs(cached_rows[sroi], fill_gap_tol=12)
+        wgc_cached_runs = [[r.start, r.right_edge, r.length] for r in w_runs[:4]]
+
+    return {
+        "ok": True,
+        "profile": profile.name,
+        "backend": getattr(engine.backend, "active_mode_label", engine.backend.name),
+        "frame_size": [frame.width, frame.height],
+        "resolution_matches": report.resolution_matches_profile,
+        "in_battle": report.in_battle,
+        "is_paused": report.is_paused,
+        "configured_seal_roi": [sroi.x, sroi.y, sroi.width, sroi.height],
+        "configured_cost_roi": [croi.x, croi.y, croi.width, croi.height],
+        "seal_candidates_px": list(report.seal_candidates_px),
+        "seal_median_rgb": list(report.seal_median_rgb) if report.seal_median_rgb else None,
+        "cost_white_px": report.cost_white_px,
+        "battle_orange_px": report.battle_orange_px,
+        "detected_seal_band": (
+            [
+                report.detected_seal_band.x,
+                report.detected_seal_band.y,
+                report.detected_seal_band.width,
+                report.detected_seal_band.height,
+            ]
+            if report.detected_seal_band is not None
+            else None
+        ),
+        "detected_cost_band": (
+            [
+                report.detected_cost_band.x,
+                report.detected_cost_band.y,
+                report.detected_cost_band.width,
+                report.detected_cost_band.height,
+            ]
+            if report.detected_cost_band is not None
+            else None
+        ),
+        "seal_rows": seal_rows_summary,
+        "cost_rows": cost_rows_summary,
+        "wgc_cached_seal_runs": wgc_cached_runs,
+    }
 
 
 class CompatApiServer:
@@ -58,6 +186,32 @@ class CompatApiServer:
                 self.wfile.write(body)
 
             def do_GET(self) -> None:  # noqa: N802
+                parsed = urlparse(self.path)
+                if parsed.path == "/debug/trace":
+                    qs = parse_qs(parsed.query)
+                    changes_only = qs.get("changes_only", ["0"])[0] in ("1", "true", "yes")
+                    limit = int(qs.get("limit", ["2000"])[0])
+                    if qs.get("clear", ["0"])[0] in ("1", "true", "yes"):
+                        engine.clear_trace()
+                    recs = engine.get_trace(changes_only=changes_only, limit=limit)
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "profile": engine.profile.name,
+                            "backend": getattr(engine.backend, "active_mode_label", engine.backend.name),
+                            "count": len(recs),
+                            "records": recs,
+                        },
+                    )
+                    return
+                if parsed.path == "/debug/probe":
+                    try:
+                        payload = _build_debug_probe(engine)
+                    except Exception as exc:
+                        payload = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+                    self._send_json(200, payload)
+                    return
                 self._send_json(200, build_api_v2_snapshot(engine))
 
             def do_POST(self) -> None:  # noqa: N802
