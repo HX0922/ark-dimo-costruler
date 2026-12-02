@@ -61,4 +61,4 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 ## TODO（实机校验待办）
 
 - [x] **PC 1440p（2560×1440）实机标定与核验**（`998.4 / 0.60 / 1000` 精确对齐、0/59 降段零误差、`20s00f` & `100s00f` 与模拟器完全一致、1D 光标 `3px→4px` 次像素识别与 100s 静态干扰抗 Flaky 实测通过）。
-- [ ] **PC 1080p 实机跟帧与完整 2 圈被动采样核验**（`ark-dimo-costruler-pc-1080p.exe` + `python scripts/record_pc_trace.py --duration 95` 含可露希尔 `< 0` 1/8 速场景）。
+- [x] **PC 1080p 实机跟帧与长战斗核验**（`ark-dimo-costruler-pc-1080p.exe` 实测跟帧、遮挡调视角恢复与防跳周期通过）。
