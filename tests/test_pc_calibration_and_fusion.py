@@ -374,6 +374,31 @@ class TestPc1080pEmpiricalCalibration(unittest.TestCase):
         self.assertEqual(cli_main(["probe-roi", "--profile", "pc_1080p", "--backend", "replay"]), 0)
         self.assertEqual(cli_main(["probe-roi", "--profile", "pc_1440p", "--backend", "replay"]), 0)
 
+    def test_profile_locked_launchers_for_3_standalone_builds(self) -> None:
+        import importlib.util
+
+        scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
+        for fname, mod_name in (
+            ("launch_pc_ruler.py", "_test_launch_pc"),
+            ("launch_mumu_ruler.py", "_test_launch_mumu"),
+        ):
+            spec = importlib.util.spec_from_file_location(mod_name, scripts_dir / fname)
+            assert spec is not None and spec.loader is not None
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            if fname == "launch_pc_ruler.py":
+                self.assertEqual(mod._build_argv(["doctor"], default_profile="pc_1080p"), ["doctor"])
+                argv_1080 = mod._build_argv([], default_profile="pc_1080p")
+                self.assertIn("pc_1080p", argv_1080)
+                argv_1440 = mod._build_argv([], default_profile="pc_1440p")
+                self.assertIn("pc_1440p", argv_1440)
+                argv_override = mod._build_argv(["--profile", "pc_1440p"], default_profile="pc_1080p")
+                self.assertNotIn("pc_1080p", argv_override)
+            else:
+                self.assertEqual(mod._build_argv(["doctor"], default_profile="emulator_1440p"), ["doctor"])
+                argv_emu = mod._build_argv([], default_profile="emulator_1440p")
+                self.assertIn("emulator_1440p", argv_emu)
+
 
 if __name__ == "__main__":
     unittest.main()

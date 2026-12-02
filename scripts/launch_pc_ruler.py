@@ -20,20 +20,22 @@ if not getattr(sys, "frozen", False):
 from ark_costruler.cli import main  # noqa: E402
 
 
-def _build_argv(raw_args: list[str]) -> list[str]:
+def _build_argv(raw_args: list[str], *, default_profile: str | None = None) -> list[str]:
     known_subcommands = {"doctor", "list-targets", "run", "calibrate", "probe-roi", "mumu-hud", "pc-hud"}
     if raw_args and raw_args[0] in known_subcommands:
         return raw_args
+    has_profile = any(a == "--profile" or a.startswith("--profile=") for a in raw_args)
+    profile_args = ["--profile", default_profile] if (default_profile and not has_profile) else []
     if sys.platform == "darwin" and "--backend" not in raw_args:
+        mac_profile = default_profile or "pc_1440p"
         return [
             "pc-hud",
-            "--profile",
-            "pc_1440p",
+            *([] if has_profile else ["--profile", mac_profile]),
             "--backend",
             "replay",
             *raw_args,
         ]
-    return ["pc-hud", *raw_args]
+    return ["pc-hud", *profile_args, *raw_args]
 
 
 def _report_frozen_crash(exc: BaseException) -> None:
@@ -54,13 +56,18 @@ def _report_frozen_crash(exc: BaseException) -> None:
             pass
 
 
-if __name__ == "__main__":
+def main_entry(raw_args: list[str] | None = None, *, default_profile: str | None = None) -> int:
+    argv = list(sys.argv[1:] if raw_args is None else raw_args)
     try:
-        raise SystemExit(main(_build_argv(sys.argv[1:])))
-    except SystemExit:
-        raise
+        return int(main(_build_argv(argv, default_profile=default_profile)))
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 0
     except Exception as exc:
         if getattr(sys, "frozen", False):
             _report_frozen_crash(exc)
-            raise SystemExit(1) from None
+            return 1
         raise
+
+
+if __name__ == "__main__":
+    raise SystemExit(main_entry())

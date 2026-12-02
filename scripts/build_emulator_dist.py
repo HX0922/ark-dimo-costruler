@@ -20,12 +20,13 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-APP_NAME = "ark-dimo-costruler-emulator"
+APP_NAME = "ark-dimo-costruler-emulator-1440p"
+DEFAULT_PROFILE = "emulator_1440p"
 ENTRY_SCRIPT = ROOT / "scripts" / "launch_mumu_ruler.py"
 PROFILES_DIR = ROOT / "configs" / "profiles"
 LUT_DIR = ROOT / "configs" / "lut"
 DIST_DIR = ROOT / "dist"
-BUILD_DIR = ROOT / "build" / "emulator"
+BUILD_ROOT = ROOT / "build"
 
 EXCLUDED_MODULES: tuple[str, ...] = (
     "PySide6",
@@ -75,10 +76,33 @@ def _archive_macos_app(app_path: Path, zip_path: Path) -> None:
                 zf.write(item, item.relative_to(app_path.parent))
 
 
-def build(*, console: bool = False, clean: bool = True) -> Path:
+def _write_profile_entry(build_dir: Path, profile: str) -> Path:
+    """Generate a thin profile-locked PyInstaller entry shim so renaming the binary keeps its profile."""
+    entry_path = build_dir / f"entry_{profile}.py"
+    entry_path.write_text(
+        f'"""Auto-generated profile-locked entry for {profile}."""\n'
+        "from launch_mumu_ruler import main_entry\n\n"
+        'if __name__ == "__main__":\n'
+        f"    raise SystemExit(main_entry(default_profile={profile!r}))\n",
+        encoding="utf-8",
+    )
+    return entry_path
+
+
+def build(
+    *,
+    profile: str = DEFAULT_PROFILE,
+    app_name: str | None = None,
+    console: bool = False,
+    clean: bool = True,
+) -> Path:
     sep = ";" if os.name == "nt" else ":"
+    slug = profile.replace("_", "-")
+    resolved_name = app_name or f"ark-dimo-costruler-{slug}"
+    build_dir = BUILD_ROOT / profile
     DIST_DIR.mkdir(parents=True, exist_ok=True)
-    BUILD_DIR.mkdir(parents=True, exist_ok=True)
+    build_dir.mkdir(parents=True, exist_ok=True)
+    entry_script = _write_profile_entry(build_dir, profile)
 
     cmd: list[str] = [
         sys.executable,
@@ -86,15 +110,17 @@ def build(*, console: bool = False, clean: bool = True) -> Path:
         "PyInstaller",
         "--noconfirm",
         "--name",
-        APP_NAME,
+        resolved_name,
         "--distpath",
         str(DIST_DIR),
         "--workpath",
-        str(BUILD_DIR),
+        str(build_dir),
         "--specpath",
-        str(BUILD_DIR),
+        str(build_dir),
         "--paths",
         str(ROOT / "src"),
+        "--paths",
+        str(ROOT / "scripts"),
         "--add-data",
         f"{PROFILES_DIR}{sep}configs/profiles",
         "--add-data",
@@ -107,12 +133,13 @@ def build(*, console: bool = False, clean: bool = True) -> Path:
 
     if sys.platform == "darwin":
         # macOS standard distributable .app bundle
+        bundle_suffix = profile.replace("_", "")
         cmd.extend(
             [
                 "--onedir",
                 "--windowed",
                 "--osx-bundle-identifier",
-                "com.arkdimo.costruler.emulator",
+                f"com.arkdimo.costruler.{bundle_suffix}",
             ]
         )
     else:
@@ -126,13 +153,13 @@ def build(*, console: bool = False, clean: bool = True) -> Path:
     for mod in EXCLUDED_MODULES:
         cmd.extend(["--exclude-module", mod])
 
-    cmd.append(str(ENTRY_SCRIPT))
+    cmd.append(str(entry_script))
     print("Running:", " ".join(cmd))
     subprocess.run(cmd, cwd=str(ROOT), check=True)
 
     if sys.platform == "darwin":
-        app_path = DIST_DIR / f"{APP_NAME}.app"
-        zip_path = DIST_DIR / f"{APP_NAME}-macos.zip"
+        app_path = DIST_DIR / f"{resolved_name}.app"
+        zip_path = DIST_DIR / f"{resolved_name}-macos.zip"
         if app_path.is_dir():
             _archive_macos_app(app_path, zip_path)
             size_mb = zip_path.stat().st_size / (1024 * 1024)
@@ -140,18 +167,25 @@ def build(*, console: bool = False, clean: bool = True) -> Path:
             print(f"Built macOS archive: {zip_path} ({size_mb:.1f} MB)")
         return app_path
 
-    exe_path = DIST_DIR / (f"{APP_NAME}.exe" if sys.platform == "win32" else APP_NAME)
+    exe_path = DIST_DIR / (f"{resolved_name}.exe" if sys.platform == "win32" else resolved_name)
     size_mb = exe_path.stat().st_size / (1024 * 1024) if exe_path.is_file() else 0.0
     print(f"Built executable: {exe_path} ({size_mb:.1f} MB)")
     return exe_path
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build ark-dimo-costruler-emulator binary into dist/.")
+    parser = argparse.ArgumentParser(description="Build standalone Emulator cost-ruler binary into dist/.")
+    parser.add_argument(
+        "--profile",
+        default=DEFAULT_PROFILE,
+        choices=("emulator_1440p", "emulator_1080p"),
+        help=f"Target emulator profile to lock into this binary (default: {DEFAULT_PROFILE}).",
+    )
+    parser.add_argument("--name", default=None, help="Override output executable/bundle base name.")
     parser.add_argument("--console", action="store_true", help="Attach console window (Windows diagnostics).")
     parser.add_argument("--no-clean", action="store_true", help="Reuse previous PyInstaller cache.")
     args = parser.parse_args()
-    build(console=args.console, clean=not args.no_clean)
+    build(profile=args.profile, app_name=args.name, console=args.console, clean=not args.no_clean)
     return 0
 
 

@@ -50,15 +50,15 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 
 ## Windows 真机接入后续步骤
 
-1. **PC 官方端一键启动（自动适配 2560×1440 / 1920×1080）**：
-   - 双击 `launch_pc_ruler.bat`（默认 `--profile auto` 自动识别 2K/1080p 悬浮窗 + API v2 `2606`，纯标准库 Tkinter + `ctypes` 零拷贝 `CreateDIBSection` ~59 Hz 零额外依赖；也可显式传 `--profile pc_1440p` 或 `--profile pc_1080p`）。
-   - 命令行校验 2K/1080p ROI：`PYTHONPATH=src python -m ark_costruler probe-roi --profile pc_1440p --backend bitblt`。
+1. **PC 官方端一键启动（内置 2560×1440 / 1920×1080 两套独立标准与 LUT）**：
+   - 双击 `launch_pc_ruler.bat`（源码模式 `--profile auto` 自动识别 2K/1080p；独立发行包分别锁定 `pc_1440p` / `pc_1080p`，采用逐窗口 WinRT WGC GPU ROI 捕获并自动回退零拷贝 `PrintWindow` / `BitBlt`，附 2K 1D 光标宽度 `3px→4px` 次像素平台相位识别）。
+   - 打包单文件 PC 可执行程序：`python scripts/build_pc_dist.py --profile pc_1440p`（产出 `dist/ark-dimo-costruler-pc-1440p.exe`）与 `python scripts/build_pc_dist.py --profile pc_1080p`（产出 `dist/ark-dimo-costruler-pc-1080p.exe`）。
+   - 命令行校验 ROI：`PYTHONPATH=src python -m ark_costruler probe-roi --profile pc_1440p --backend wgc`。
    - 纯只读被动采样脚本：`python scripts/record_pc_trace.py --duration 95`。
-   - 打包单文件 PC 可执行程序：`python scripts/build_pc_dist.py`（产出 `dist/ark-dimo-costruler-pc.exe`）。
 2. **Emulator 模拟器端一键启动（推荐 MuMu 12 2560×1440）**：
-   - 双击 `launch_mumu_ruler.bat` 或运行 `python scripts/build_emulator_dist.py`（产出 `dist/ark-dimo-costruler-emulator.exe`）。
+   - 双击 `launch_mumu_ruler.bat` 或运行 `python scripts/build_emulator_dist.py --profile emulator_1440p`（产出 `dist/ark-dimo-costruler-emulator-1440p.exe`）。
 
 ## TODO（实机校验待办）
 
-- [ ] **PC 1080p 实机跟帧与完整 2 圈被动采样核验**（`launch_pc_ruler.bat` + `python scripts/record_pc_trace.py --duration 95` 含可露希尔 `< 0` 1/8 速场景）。
-- [ ] **PC 1440p（2560×1440）异机实机 `probe-roi` 与 `998.4 px` vs `1000.0 px` 精确对齐**（核验后回填 `configs/profiles/pc_1440p.yaml` 并生成内置 LUT）。
+- [x] **PC 1440p（2560×1440）实机标定与核验**（`998.4 / 0.60 / 1000` 精确对齐、0/59 降段零误差、`20s00f` & `100s00f` 与模拟器完全一致、1D 光标 `3px→4px` 次像素识别与 100s 静态干扰抗 Flaky 实测通过）。
+- [ ] **PC 1080p 实机跟帧与完整 2 圈被动采样核验**（`ark-dimo-costruler-pc-1080p.exe` + `python scripts/record_pc_trace.py --duration 95` 含可露希尔 `< 0` 1/8 速场景）。

@@ -1,10 +1,10 @@
-name: Build & Publish Release (Emulator + PC × Windows + macOS)
+name: Build & Publish Release (3 Profiles × Windows + macOS = 6 Artifacts)
 
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional existing/new tag name to attach all 4 artifacts to a GitHub Release (leave blank for artifact-only build)"
+        description: "Optional existing/new tag name to attach all 6 artifacts to a GitHub Release (leave blank for artifact-only build)"
         required: false
         default: ""
   push:
@@ -23,34 +23,48 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: emulator
+          - variant: emulator-1440p
             label: windows-x64
             os: windows-latest
-            build_script: scripts/build_emulator_dist.py
-            app_name: ark-dimo-costruler-emulator
-            artifact_name: ark-dimo-costruler-emulator-windows
-            artifact_path: dist/ark-dimo-costruler-emulator.exe
-          - variant: emulator
+            build_cmd: python scripts/build_emulator_dist.py --profile emulator_1440p
+            app_name: ark-dimo-costruler-emulator-1440p
+            artifact_name: ark-dimo-costruler-emulator-1440p-windows
+            artifact_path: dist/ark-dimo-costruler-emulator-1440p.exe
+          - variant: emulator-1440p
             label: macos-arm64
             os: macos-latest
-            build_script: scripts/build_emulator_dist.py
-            app_name: ark-dimo-costruler-emulator
-            artifact_name: ark-dimo-costruler-emulator-macos
-            artifact_path: dist/ark-dimo-costruler-emulator-macos.zip
-          - variant: pc
+            build_cmd: python scripts/build_emulator_dist.py --profile emulator_1440p
+            app_name: ark-dimo-costruler-emulator-1440p
+            artifact_name: ark-dimo-costruler-emulator-1440p-macos
+            artifact_path: dist/ark-dimo-costruler-emulator-1440p-macos.zip
+          - variant: pc-1440p
             label: windows-x64
             os: windows-latest
-            build_script: scripts/build_pc_dist.py
-            app_name: ark-dimo-costruler-pc
-            artifact_name: ark-dimo-costruler-pc-windows
-            artifact_path: dist/ark-dimo-costruler-pc.exe
-          - variant: pc
+            build_cmd: python scripts/build_pc_dist.py --profile pc_1440p
+            app_name: ark-dimo-costruler-pc-1440p
+            artifact_name: ark-dimo-costruler-pc-1440p-windows
+            artifact_path: dist/ark-dimo-costruler-pc-1440p.exe
+          - variant: pc-1440p
             label: macos-arm64
             os: macos-latest
-            build_script: scripts/build_pc_dist.py
-            app_name: ark-dimo-costruler-pc
-            artifact_name: ark-dimo-costruler-pc-macos
-            artifact_path: dist/ark-dimo-costruler-pc-macos.zip
+            build_cmd: python scripts/build_pc_dist.py --profile pc_1440p
+            app_name: ark-dimo-costruler-pc-1440p
+            artifact_name: ark-dimo-costruler-pc-1440p-macos
+            artifact_path: dist/ark-dimo-costruler-pc-1440p-macos.zip
+          - variant: pc-1080p
+            label: windows-x64
+            os: windows-latest
+            build_cmd: python scripts/build_pc_dist.py --profile pc_1080p
+            app_name: ark-dimo-costruler-pc-1080p
+            artifact_name: ark-dimo-costruler-pc-1080p-windows
+            artifact_path: dist/ark-dimo-costruler-pc-1080p.exe
+          - variant: pc-1080p
+            label: macos-arm64
+            os: macos-latest
+            build_cmd: python scripts/build_pc_dist.py --profile pc_1080p
+            app_name: ark-dimo-costruler-pc-1080p
+            artifact_name: ark-dimo-costruler-pc-1080p-macos
+            artifact_path: dist/ark-dimo-costruler-pc-1080p-macos.zip
 
     runs-on: ${{ matrix.os }}
 
@@ -76,7 +90,7 @@ jobs:
         run: PYTHONPATH=src python -m unittest discover -s tests -v
 
       - name: Build ${{ matrix.variant }} binary into dist/
-        run: python ${{ matrix.build_script }}
+        run: ${{ matrix.build_cmd }}
 
       - name: Smoke-test packaged binary (Windows)
         if: runner.os == 'Windows'
@@ -106,7 +120,7 @@ jobs:
           if-no-files-found: error
 
   publish-release:
-    name: Publish GitHub Release (4 Artifacts)
+    name: Publish GitHub Release (6 Artifacts)
     needs: build-matrix
     if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
     runs-on: ubuntu-latest
@@ -115,7 +129,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download all 4 built artifacts
+      - name: Download all 6 built artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -125,32 +139,38 @@ jobs:
         working-directory: release-assets
         run: |
           sha256sum \
-            ark-dimo-costruler-emulator.exe \
-            ark-dimo-costruler-emulator-macos.zip \
-            ark-dimo-costruler-pc.exe \
-            ark-dimo-costruler-pc-macos.zip \
+            ark-dimo-costruler-emulator-1440p.exe \
+            ark-dimo-costruler-emulator-1440p-macos.zip \
+            ark-dimo-costruler-pc-1440p.exe \
+            ark-dimo-costruler-pc-1440p-macos.zip \
+            ark-dimo-costruler-pc-1080p.exe \
+            ark-dimo-costruler-pc-1080p-macos.zip \
             > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Upload all 4 assets + checksums to GitHub Release
+      - name: Upload all 6 assets + checksums to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ inputs.release_tag || github.ref_name }}
         run: |
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" \
-              release-assets/ark-dimo-costruler-emulator.exe \
-              release-assets/ark-dimo-costruler-emulator-macos.zip \
-              release-assets/ark-dimo-costruler-pc.exe \
-              release-assets/ark-dimo-costruler-pc-macos.zip \
+              release-assets/ark-dimo-costruler-emulator-1440p.exe \
+              release-assets/ark-dimo-costruler-emulator-1440p-macos.zip \
+              release-assets/ark-dimo-costruler-pc-1440p.exe \
+              release-assets/ark-dimo-costruler-pc-1440p-macos.zip \
+              release-assets/ark-dimo-costruler-pc-1080p.exe \
+              release-assets/ark-dimo-costruler-pc-1080p-macos.zip \
               release-assets/SHA256SUMS.txt \
               --clobber
           else
             gh release create "$TAG_NAME" \
-              release-assets/ark-dimo-costruler-emulator.exe \
-              release-assets/ark-dimo-costruler-emulator-macos.zip \
-              release-assets/ark-dimo-costruler-pc.exe \
-              release-assets/ark-dimo-costruler-pc-macos.zip \
+              release-assets/ark-dimo-costruler-emulator-1440p.exe \
+              release-assets/ark-dimo-costruler-emulator-1440p-macos.zip \
+              release-assets/ark-dimo-costruler-pc-1440p.exe \
+              release-assets/ark-dimo-costruler-pc-1440p-macos.zip \
+              release-assets/ark-dimo-costruler-pc-1080p.exe \
+              release-assets/ark-dimo-costruler-pc-1080p-macos.zip \
               release-assets/SHA256SUMS.txt \
               --title "$TAG_NAME" \
               --generate-notes

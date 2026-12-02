@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ark-dimo-costruler"
-version = "0.2.0"
+version = "0.2.1"
 description = "Arknights seal-bar & DP-bar frame ruler supporting both Android Emulator and PC Client backends."
 readme = "README.md"
 requires-python = ">=3.12"
