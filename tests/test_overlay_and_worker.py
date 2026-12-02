@@ -423,10 +423,12 @@ class TestRulerWorkerAndDocking(unittest.TestCase):
         sroi = profile.seal_bar_roi
         tracker = CursorSubpixelTracker(sroi)
 
-        # Strict platform isolation: PC 1440p (ui_scaler=0.9) must NOT inherit emulator sub-pixel criteria
+        # Strict platform isolation: emulator uses 2D glow, PC 1440p uses 1D 3->4px width, PC 1080p disabled
         pc_profile = resolve_profile("pc_1440p")
         pc_clock = OrangeClock(pc_profile)
-        self.assertFalse(pc_clock.cursor_subpixel.enabled)
+        self.assertEqual(pc_clock.cursor_subpixel.mode, "pc_1440p_cursor_width")
+        pc1080_clock = OrangeClock(resolve_profile("pc_1080p"))
+        self.assertEqual(pc1080_clock.cursor_subpixel.mode, "disabled")
 
         def _make_2k_frame(
             raw_right: int,
@@ -524,6 +526,61 @@ class TestRulerWorkerAndDocking(unittest.TestCase):
         self.assertEqual(r_p2.note, "cursor_subpixel_plateau")
         self.assertEqual(r_p2.subframe_offset, 1)
         self.assertEqual(r_next.total_frame, 38)
+
+    def test_pc_1440p_cursor_width_3to4_resolves_plateaus_without_costbar_and_ignores_pause_dim(self) -> None:
+        """Empirically verified PC 1440p (0.9x, 3.6px cursor): cw flips 3->4 on all 141 plateaus."""
+        from ark_costruler.core.clock import OrangeClock
+        from ark_costruler.core.lut import SealBarLUT
+        from ark_costruler.types import Frame
+
+        profile = resolve_profile("pc_1440p")
+        lut = SealBarLUT.load(Path(__file__).resolve().parents[1] / "configs" / "lut" / "pc_1440p.json")
+        clock = OrangeClock(profile, lut=lut, sampling_hz=60.0)
+        self.assertEqual(clock.cursor_subpixel.mode, "pc_1440p_cursor_width")
+
+        def _make_pc_frame(raw_right: int, cursor_w: int, *, paused: bool = False, ts: float = 0.0) -> Frame:
+            orange = (126, 41, 8) if paused else (252, 83, 17)
+            cursor = (127, 127, 127) if paused else (255, 255, 255)
+            dark = (4, 4, 5) if paused else (8, 8, 10)
+
+            def _sampler(roi: Rect):
+                if roi == profile.seal_bar_roi:
+                    row = [orange] * raw_right + [cursor] * cursor_w + [dark] * max(0, roi.width - raw_right - cursor_w)
+                    return row[: roi.width]
+                # Completely empty white DP bar (simulating 99 full DP / cb=0 dead-zone!)
+                return [dark] * roi.width
+
+            return Frame(
+                width=2560,
+                height=1440,
+                timestamp_s=ts,
+                pixel_format="callable",
+                row_sampler=_sampler,
+                metadata={"in_battle": True, "is_paused": paused},
+            )
+
+        # Plateau at fill=480 (raw_right=478, oc=546..547 -> F=6..7) with ZERO white DP bar:
+        r0 = clock.tick(_make_pc_frame(477, cursor_w=3, paused=False, ts=0.0))
+        r_p1 = clock.tick(_make_pc_frame(478, cursor_w=3, paused=False, ts=0.033))
+        # Repeat same Frame 1 & toggle PAUSE (255 -> 127): must NOT false-trigger!
+        r_p1_rep = clock.tick(_make_pc_frame(478, cursor_w=3, paused=False, ts=0.050))
+        r_p1_pause = clock.tick(_make_pc_frame(478, cursor_w=3, paused=True, ts=0.066))
+        # Plateau Frame 2 (paused T-step!): cursor expands 3 -> 4px!
+        r_p2 = clock.tick(_make_pc_frame(478, cursor_w=4, paused=True, ts=0.099))
+        # Staying on Frame 2 (cw=4 -> 4) must NOT double-trigger!
+        r_p2_hold = clock.tick(_make_pc_frame(478, cursor_w=4, paused=True, ts=0.115))
+        # Next pixel fill=481 (raw_right=479, oc=548 -> F=8)
+        r_next = clock.tick(_make_pc_frame(479, cursor_w=4, paused=True, ts=0.148))
+
+        self.assertEqual(r0.total_frame, 5)
+        self.assertEqual(r_p1.total_frame, 6)
+        self.assertEqual(r_p1_rep.total_frame, 6)
+        self.assertEqual(r_p1_pause.total_frame, 6)
+        self.assertEqual(r_p2.total_frame, 7)
+        self.assertEqual(r_p2.note, "cursor_subpixel_plateau")
+        self.assertEqual(r_p2.subframe_offset, 1)
+        self.assertEqual(r_p2_hold.total_frame, 7)
+        self.assertEqual(r_next.total_frame, 8)
 
     def test_dock_position_and_prefs_roundtrip(self) -> None:
         win = Rect(x=100, y=50, width=1280, height=720)

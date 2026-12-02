@@ -60,9 +60,16 @@ class OrangeClock:
         )
         self.costbar = costbar or CostBarFallback(profile.cost_bar_roi)
         self.fuser = DualSourceFuser()
+        if profile.platform == PlatformKind.EMULATOR and profile.is_1440p:
+            subpixel_mode = "emulator_2k_glow"
+        elif profile.platform == PlatformKind.PC and profile.is_1440p:
+            subpixel_mode = "pc_1440p_cursor_width"
+        else:
+            subpixel_mode = "disabled"
         self.cursor_subpixel = CursorSubpixelTracker(
             profile.seal_bar_roi,
-            enabled=(profile.platform == PlatformKind.EMULATOR),
+            enabled=(subpixel_mode != "disabled"),
+            mode=subpixel_mode,
         )
         self.battle_detector = battle_detector or BattleStateDetector(
             battle_indicator_roi=profile.battle_indicator_roi,
@@ -313,15 +320,14 @@ class OrangeClock:
             self._plateau_assist_frames = 0
             cb_step = self.costbar.observe_step(frame, master_committed_delta=master_delta)
             costbar_px = cb_step.white_px if cb_step.total_px > 0 else None
-            # Seed cursor glow sub-pixel phase immediately on landing at any rising plateau pixel
-            # (active only on empirically verified 2K emulator profiles; disabled on PC profiles).
+            # Seed cursor sub-pixel phase immediately on landing at any rising plateau pixel
             if (
                 step.selected_px is not None
                 and step.direction != Direction.FALLING
                 and self.lut.rising_plateau_span(step.selected_px) >= 2
             ):
                 raw_right = max(0, step.selected_px - self.profile.solver.scan_pad)
-                self.cursor_subpixel.observe_plateau(frame, raw_right)
+                self.cursor_subpixel.observe_plateau(frame, raw_right, seal_row=seal_row)
             else:
                 self.cursor_subpixel.reset()
         else:
@@ -343,16 +349,16 @@ class OrangeClock:
                     )
                     if plateau_span >= 2 and self._plateau_assist_frames < (plateau_span - 1):
                         raw_right = max(0, (step.selected_px or 0) - self.profile.solver.scan_pad)
-                        sp = self.cursor_subpixel.observe_plateau(frame, raw_right)
+                        sp = self.cursor_subpixel.observe_plateau(frame, raw_right, seal_row=seal_row)
                         if sp.shifted_right:
-                            # Emulator 2K seal-bar own cursor glow shifted right +0.973px: resolves
-                            # all 31 rising plateaus even under 99 full DP, DP wraps, or 1/8 speed.
+                            # Seal-bar own cursor sub-pixel cue (Emulator 2K glow or PC 1440p 3->4px width):
+                            # resolves rising plateaus even under 99 full DP, DP wraps, or 1/8 speed.
                             self.latest_frame += 1
                             self._secondary_assist_frames += 1
                             self._plateau_assist_frames += 1
                             note = "cursor_subpixel_plateau"
                         elif cb.step_frames > 0:
-                            # White-bar plateau assist (used by PC profiles & when glow is occluded)
+                            # Fallback to white DP bar when cursor cue is occluded or unsupported
                             self.latest_frame += 1
                             self._secondary_assist_frames += 1
                             self._plateau_assist_frames += 1

@@ -144,6 +144,90 @@ def _build_debug_probe(engine: RulerEngine) -> dict[str, Any]:
     }
 
 
+def _build_cursor_burst(engine: RulerEngine, *, count: int = 55) -> dict[str, Any]:
+    """Capture ``count`` consecutive 2D cursor patches (16x36) around the live seal edge."""
+    import time as _time
+
+    profile = engine.profile
+    if profile.platform != PlatformKind.PC:
+        return {"ok": False, "error": "cursor_burst is only supported on PC profiles."}
+
+    from ark_costruler.capture.pc.bitblt import BitBltCaptureBackend
+    from ark_costruler.core.color import extract_row_rgb
+    from ark_costruler.core.frontend import extract_candidates
+
+    win = getattr(engine.backend, "_window", None)
+    hwnd = int(win.hwnd) if win is not None else getattr(engine.backend, "hwnd", None)
+    probe_be = BitBltCaptureBackend(
+        hwnd=hwnd,
+        title_patterns=profile.capture.window_title_patterns,
+        process_names=profile.capture.process_names,
+        copy_frame=False,
+    )
+    sroi = profile.seal_bar_roi
+    croi = profile.cost_bar_roi
+    pad = profile.solver.scan_pad
+    y0 = max(0, sroi.y - 10)
+    h = 38  # covers y=121..158 on pc_1440p (seal is y=131..142)
+
+    frames_out: list[dict[str, Any]] = []
+    with probe_be:
+        t_start = _time.perf_counter()
+        for _ in range(max(1, min(120, int(count)))):
+            frame = probe_be.grab_frame()
+            if frame is None:
+                continue
+            seal_row = extract_row_rgb(frame, sroi)
+            cands = extract_candidates(
+                seal_row,
+                fill_gap_tol=profile.solver.fill_gap_tol,
+                scan_pad=pad,
+                max_candidates=2,
+            )
+            cost_row = extract_row_rgb(frame, croi)
+            cb = 0
+            seen_w = False
+            gap = 0
+            for idx, px in enumerate(cost_row):
+                if is_costbar_white(px):
+                    if not seen_w and idx > 4:
+                        break
+                    seen_w = True
+                    gap = 0
+                    cb = idx + 1
+                elif seen_w:
+                    gap += 1
+                    if gap >= 3:
+                        break
+            raw_right = max(0, cands[0] - pad) if cands else 0
+            x0 = max(4, min(frame.width - 12, sroi.x + raw_right))
+            patch = extract_patch_rgb(frame, Rect(x=x0 - 4, y=y0, width=14, height=h))
+            # Store compact luma + core RGB row so JSON stays tiny
+            luma_rows = [[round((p[0] + p[1] + p[2]) / 3.0, 1) for p in row] for row in patch]
+            core_idx = sroi.center_y - y0
+            core_rgb = [list(p) for p in patch[core_idx]] if 0 <= core_idx < len(patch) else []
+            frames_out.append(
+                {
+                    "t": round(_time.perf_counter() - t_start, 4),
+                    "fill": cands[0] if cands else 0,
+                    "raw_right": raw_right,
+                    "x0": x0,
+                    "cb": cb,
+                    "core_rgb": core_rgb,
+                    "luma": luma_rows,
+                }
+            )
+    return {
+        "ok": True,
+        "profile": profile.name,
+        "seal_roi": [sroi.x, sroi.y, sroi.width, sroi.height],
+        "y0": y0,
+        "dx_from_x0": -4,
+        "count": len(frames_out),
+        "frames": frames_out,
+    }
+
+
 class CompatApiServer:
     """Zero-dependency local HTTP snapshot/command server compatible with ArknightsCostBarRuler.
 
@@ -208,6 +292,15 @@ class CompatApiServer:
                 if parsed.path == "/debug/probe":
                     try:
                         payload = _build_debug_probe(engine)
+                    except Exception as exc:
+                        payload = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+                    self._send_json(200, payload)
+                    return
+                if parsed.path == "/debug/cursor_burst":
+                    qs = parse_qs(parsed.query)
+                    n = int(qs.get("n", ["55"])[0])
+                    try:
+                        payload = _build_cursor_burst(engine, count=n)
                     except Exception as exc:
                         payload = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
                     self._send_json(200, payload)
