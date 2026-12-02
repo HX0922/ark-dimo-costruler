@@ -247,25 +247,45 @@ class RulerEngine:
             timestamp_s=frame.timestamp_s,
         )
         self._last_snapshot = snapshot
-        self._recent_trace.append(
-            {
-                "idx": self._sample_index,
-                "t": round(frame.timestamp_s, 4),
-                "w": frame.width,
-                "h": frame.height,
-                "raw": reading.selected_px,
-                "cands": list(reading.candidates_px),
-                "cb": reading.costbar_px,
-                "oc": reading.oc,
-                "cyc": reading.cycle,
-                "F": adjusted,
-                "dir": reading.direction.value,
-                "paused": reading.is_paused,
-                "flaky": reading.is_flaky,
-                "sub": reading.subframe_offset,
-                "note": reading.note,
-            }
-        )
+        rec: dict[str, Any] = {
+            "idx": self._sample_index,
+            "t": round(frame.timestamp_s, 4),
+            "t1": round(frame.timestamp_s, 4),
+            "cnt": 1,
+            "w": frame.width,
+            "h": frame.height,
+            "raw": reading.selected_px,
+            "cands": list(reading.candidates_px),
+            "cb": reading.costbar_px,
+            "oc": reading.oc,
+            "cyc": reading.cycle,
+            "F": adjusted,
+            "dir": reading.direction.value,
+            "paused": reading.is_paused,
+            "flaky": reading.is_flaky,
+            "sub": reading.subframe_offset,
+            "note": reading.note,
+        }
+        if self._recent_trace:
+            prev = self._recent_trace[-1]
+            if (
+                prev["raw"] == rec["raw"]
+                and prev["cands"] == rec["cands"]
+                and prev["cb"] == rec["cb"]
+                and prev["oc"] == rec["oc"]
+                and prev["cyc"] == rec["cyc"]
+                and prev["F"] == rec["F"]
+                and prev["dir"] == rec["dir"]
+                and prev["paused"] == rec["paused"]
+                and prev["flaky"] == rec["flaky"]
+                and prev["note"] == rec["note"]
+            ):
+                prev["t1"] = rec["t"]
+                prev["cnt"] += 1
+            else:
+                self._recent_trace.append(rec)
+        else:
+            self._recent_trace.append(rec)
         for cb in self._listeners:
             cb(snapshot)
         return snapshot

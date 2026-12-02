@@ -11,21 +11,22 @@ native_resolution:
   width: 2560
   height: 1440
 
-# Scaled 4/3 from live PC 1080p (x=587..1336, y=98..106, full=750px):
-# - Seal orange bar fills y=131..142 (center y=137), track x=782..1781 (1000px exact)
+# Empirically measured on live Arknights.exe PC 2560x1440 (ui_scaler=0.9):
+# - Seal orange bar fills y=131..142 (center y=137), track x=782..1780 (peak raw_right=998, fill=1000)
+# - Width capped at 1000 (stops at x=1782) to exclude right-border orange flash at x=1784..1786 on falling start.
 seal_bar_roi:
   x: 782
   y: 131
-  width: 1004   # Covers 1000px full bar + 4px margin before right border.
+  width: 1000   # Covers exact 998px full bar + 2px margin, stopping before right-border flash.
   height: 12
 
-# Scaled 4/3 from live PC 1080p (x=1758..1919, y=838..842, width=162px):
-# - White DP bar sits at y=1117..1123 (center y=1120), x=2344..2559 (216px exact)
+# Empirically measured on live Arknights.exe PC 2560x1440 (/debug/probe):
+# - White DP bar sits at y=1117..1124 (center y=1121), x=2343..2559 (217px exact)
 cost_bar_roi:
-  x: 2344
+  x: 2343
   y: 1117
-  width: 216
-  height: 7
+  width: 217
+  height: 8
 
 # Top-right play/pause button icon region
 pause_indicator_roi:
@@ -43,17 +44,18 @@ battle_indicator_roi:
 
 lut:
   # Empirically calibrated on live Arknights.exe PC 2560x1440 (ui_scaler=0.9, WGC per-HWND trace):
-  # - Verified 53 / 53 rising quantization plateaus (0 / 374 pixel error, 0 / 426 frame jumps)
+  # - Verified 0 / 59 falling pixel errors (oc=1141..1199), exact peak fill=1000 (oc=1140),
+  #   exact 3-frame empty trough (oc=0..2 -> 0, oc=3 -> fill=4), and 12/12 cycle-1 rising plateaus
   # - Unity 1080p reference bar = 832px -> PC 1440p 0.9x physical width = 832 * 0.9 * 4/3 = 998.4px exact
   # - Rising: 1140 frames (38.000s, oc=0..1140), Falling: 60 frames (2.000s, oc=1141..1199)
-  # - raw_right(oc) = max(0, round(998.4 * p(oc) - 1.48)), battle entry at oc=540 (fill=473, 18.000s)
-  native_full_px: 999
+  # - raw_right(oc) = max(0, round(998.4 * p(oc) - 0.60)), battle entry at oc=540 (fill=474, 18.000s)
+  native_full_px: 1000
   entry_offset: 540
   period_frames: 1200
   rise_frames: 1140
   peak_frames: 0
   nominal_bar_width: 998.4
-  nominal_bar_offset: 1.48
+  nominal_bar_offset: 0.60
   builtin_lut_path: "configs/lut/pc_1440p.json"
   local_lut_path: "data/local_luts/pc_1440p.json"
 

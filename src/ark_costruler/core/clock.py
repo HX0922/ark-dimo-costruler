@@ -217,6 +217,8 @@ class OrangeClock:
                 selected_px=step.selected_px,
                 net_advance=step.net_advance,
                 ticks_since_sync=step.ticks_since_sync,
+                costbar_px=cb.white_px if cb.total_px > 0 else None,
+                fusion_used=self._secondary_assist_frames > 0,
                 note=note,
             )
 

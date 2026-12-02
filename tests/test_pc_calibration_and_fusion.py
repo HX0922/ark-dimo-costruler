@@ -284,22 +284,27 @@ class TestPc1080pEmpiricalCalibration(unittest.TestCase):
     def test_pc_1440p_profile_unity_4_3_model_and_cli_pc_hud_parser(self) -> None:
         profile = resolve_profile("pc_1440p")
         self.assertEqual(profile.native_resolution, Resolution(2560, 1440))
-        self.assertEqual(profile.lut.native_full_px, 999)
+        self.assertEqual(profile.lut.native_full_px, 1000)
         self.assertAlmostEqual(profile.lut.nominal_bar_width or 0.0, 998.4, places=4)
-        self.assertAlmostEqual(profile.lut.nominal_bar_offset, 1.48, places=4)
+        self.assertAlmostEqual(profile.lut.nominal_bar_offset, 0.60, places=4)
         self.assertEqual(profile.lut.builtin_lut_path, "configs/lut/pc_1440p.json")
         self.assertEqual(profile.lut.rise_frames, 1140)
         self.assertEqual(profile.lut.entry_offset, 540)
-        self.assertEqual(profile.seal_bar_roi, Rect(782, 131, 1004, 12))
-        self.assertEqual(profile.cost_bar_roi, Rect(2344, 1117, 216, 7))
+        self.assertEqual(profile.seal_bar_roi, Rect(782, 131, 1000, 12))
+        self.assertEqual(profile.cost_bar_roi, Rect(2343, 1117, 217, 8))
 
-        # Built-in empirically calibrated pc_1440p LUT must autoload and match all live-verified plateaus
+        # Built-in empirically calibrated pc_1440p LUT must autoload and match live peak, falling, trough & plateaus
         engine = RulerEngine(profile, SyntheticSealReplayBackend(), auto_load_local_lut=True)
         lut = engine.clock.lut
         self.assertTrue(lut.calibrated)
-        self.assertEqual(lut.full_px, 999)
-        self.assertEqual(lut.rising_plateau_span(473), 2)
-        for live_plateau_px in (417, 424, 431, 473, 529, 537, 670, 678, 783):
+        self.assertEqual(lut.full_px, 1000)
+        self.assertEqual(lut.lookup(474, Direction.RISING), 540)
+        self.assertEqual(lut.lookup(1000, Direction.RISING), 1140)
+        self.assertEqual(lut.lookup(983, Direction.FALLING), 1141)
+        self.assertEqual(lut.lookup(967, Direction.FALLING), 1142)
+        self.assertEqual(lut.lookup(18, Direction.FALLING), 1199)
+        self.assertEqual(lut.lookup(4, Direction.RISING), 3)
+        for live_plateau_px in (8, 15, 22, 417, 424, 480, 551, 931, 988, 995):
             self.assertEqual(lut.rising_plateau_span(live_plateau_px), 2)
 
         # Drive OrangeClock across 1,250 frames on synthetic 2560x1440 PC frames (crossing peak & wrap)
@@ -313,11 +318,11 @@ class TestPc1080pEmpiricalCalibration(unittest.TestCase):
             oc = (540 + step) % 1200
             fill = nominal_fill_px_for_oc(
                 oc,
-                full_px=999,
+                full_px=1000,
                 rise_frames=1140,
                 peak_frames=0,
                 bar_width=998.4,
-                bar_offset=1.48,
+                bar_offset=0.60,
                 scan_pad=2,
             )
             raw_fill = max(0, fill - 2) if fill >= 2 else 0
