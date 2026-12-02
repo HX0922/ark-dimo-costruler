@@ -332,11 +332,15 @@ class OrangeClock:
                     elif (
                         not state.is_paused
                         and step.selected_px is not None
-                        and step.selected_px >= self.lut.full_px - 2
+                        and step.selected_px >= self.lut.full_px - 1
+                        and (plateau_span == 1 or step.selected_px == self.lut.full_px)
                     ):
-                        self.latest_frame += cb.step_frames
-                        self._secondary_assist_frames += cb.step_frames
-                        note = "costbar_assist_peak"
+                        peak_cap = max(1, self.lut.rise_pixel_span(self.lut.full_px))
+                        if self._secondary_assist_frames < peak_cap:
+                            step_add = min(cb.step_frames, peak_cap - self._secondary_assist_frames)
+                            self.latest_frame += step_add
+                            self._secondary_assist_frames += step_add
+                            note = "costbar_assist_peak"
 
         source = ClockSource.ORANGE_FROZEN if step.frozen else ClockSource.ORANGE_SEAL
         fused_oc = (

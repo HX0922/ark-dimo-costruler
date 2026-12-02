@@ -490,12 +490,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_pc = sub.add_parser(
         "pc-hud",
-        help="One-click floating HUD for official Arknights PC client (defaults to 2560x1440 + API v2).",
+        help="One-click floating HUD for official Arknights PC client (auto-detects 2K/1080p + API v2).",
     )
     p_pc.add_argument(
         "--profile",
-        default="pc_1440p",
-        help="Profile name (default: 'pc_1440p'; use 'auto' to detect 2K/1080p or 'pc_1080p').",
+        default="auto",
+        help="Profile name (default: 'auto' detects 2560x1440/1920x1080; or explicit 'pc_1440p'/'pc_1080p').",
     )
     p_pc.add_argument(
         "--backend",

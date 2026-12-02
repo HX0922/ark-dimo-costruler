@@ -866,7 +866,10 @@ class TkCostRulerOverlay:
                 _post(self._toggle_click_through),
                 checked=lambda _item: self.prefs.click_through,
             ),
-            pystray.MenuItem("Snap to MuMu Top-Right", _post(lambda: self._snap_to_mumu("top_right"))),
+            pystray.MenuItem(
+                f"Snap to {self._target_window_label()} Top-Right",
+                _post(lambda: self._snap_to_mumu("top_right")),
+            ),
             pystray.MenuItem("Toggle Lap (Ctrl+Alt+L)", _post(self._cmd_toggle_lap)),
             pystray.MenuItem("Reset Battle Clock", _post(self._cmd_reset_battle)),
             pystray.Menu.SEPARATOR,
@@ -887,7 +890,7 @@ class TkCostRulerOverlay:
         self.prefs.follow_mumu = not self.prefs.follow_mumu
         if self.prefs.follow_mumu:
             self._snap_to_mumu("top_right", show_toast=False)
-            self._show_toast("Following MuMu window")
+            self._show_toast(f"Following {self._target_window_label()} window")
         else:
             self._show_toast("Window follow off")
 
@@ -1020,7 +1023,12 @@ class TkCostRulerOverlay:
             self._toast_until_ticks -= 1
             status_text = self._toast_text
         elif not tel.connected:
-            err_short = (tel.last_error or "Waiting for MuMu 12...")[:38]
+            default_wait = (
+                "Waiting for Arknights PC..."
+                if self.engine.profile.platform == PlatformKind.PC
+                else "Waiting for MuMu 12..."
+            )
+            err_short = (tel.last_error or default_wait)[:38]
             status_text = err_short
         elif st.is_calibrating:
             status_text = f"CAL {tel.calibration_cycles}/2 ({tel.calibration_samples} pts)"

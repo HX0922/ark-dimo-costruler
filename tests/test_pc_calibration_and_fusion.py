@@ -3,35 +3,48 @@
 from __future__ import annotations
 
 import json
+import math
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from ark_costruler.capture.base import CaptureError
+from ark_costruler.capture.pc.bitblt import BitBltCaptureBackend
+from ark_costruler.capture.pc.window import PCWindowInfo
 from ark_costruler.capture.replay import SyntheticSealReplayBackend
-from ark_costruler.cli import main as cli_main
+from ark_costruler.cli import _auto_select_pc_profile, build_parser, main as cli_main
 from ark_costruler.config import resolve_profile
+from ark_costruler.core.clock import OrangeClock
 from ark_costruler.core.direction import DirectionStateMachine
 from ark_costruler.core.engine import RulerEngine
 from ark_costruler.core.fusion import DualSourceFuser
-from ark_costruler.core.lut import PERIOD_FRAMES, SealBarLUT
+from ark_costruler.core.lut import PERIOD_FRAMES, SealBarLUT, nominal_fill_px_for_oc
 from ark_costruler.core.solver import MonotonicSolver
-from ark_costruler.types import Direction
+from ark_costruler.types import Direction, Frame, Rect, Resolution
 
 
 class TestPc1080pEmpiricalCalibration(unittest.TestCase):
     def test_builtin_calibrated_pc_1080p_lut_autoloads(self) -> None:
         profile = resolve_profile("pc_1080p")
         self.assertEqual(profile.lut.builtin_lut_path, "configs/lut/pc_1080p.json")
+        self.assertAlmostEqual(profile.lut.nominal_bar_width or 0.0, 748.8, places=4)
+        self.assertAlmostEqual(profile.lut.nominal_bar_offset, 0.95, places=4)
+        self.assertEqual(profile.lut.rise_frames, 1140)
+        self.assertEqual(profile.lut.peak_frames, 0)
 
         engine = RulerEngine(profile, SyntheticSealReplayBackend(), auto_load_local_lut=True)
         lut = engine.clock.lut
         self.assertTrue(lut.calibrated)
         self.assertEqual(lut.full_px, 750)
-        self.assertEqual(lut.entry_offset, 541)
-        # Empirically measured entry pixel on live Restart: first_raw=354 (+2 pad = 356) -> oc~541
-        self.assertAlmostEqual(lut.lookup(356, Direction.RISING), 541, delta=2)
-        # Empirically measured peak: raw_right=748 (+2 pad = 750) -> oc=1139
-        self.assertEqual(lut.lookup(750, Direction.RISING), 1139)
+        self.assertEqual(lut.entry_offset, 540)
+        # Empirically measured entry pixel on live Restart: first_raw=354 (+2 pad = 356) -> oc=540
+        self.assertEqual(lut.lookup(356, Direction.RISING), 540)
+        self.assertEqual(lut.rising_plateau_span(356), 2)
+        # Empirically measured peak: raw_right=748 (+2 pad = 750) -> oc=1140
+        self.assertEqual(lut.lookup(750, Direction.RISING), 1140)
+        # Natural 3-frame empty trough (oc=0,1,2 -> raw=0; oc=3 -> raw=1 -> fill=3)
+        self.assertEqual(lut.lookup(3, Direction.RISING), 3)
 
     def test_empirical_pc_1080p_peak_and_12_5px_falling_sequence(self) -> None:
         """Verify live-measured 1080p peak (748) -> falling (-12.5 px/frame) tracks 1f/tick cleanly."""
@@ -57,6 +70,103 @@ class TestPc1080pEmpiricalCalibration(unittest.TestCase):
             self.assertGreaterEqual(cur, prev)  # type: ignore[arg-type]
         # 15 falling frames after peak (idx 6 -> idx 21): expected +15 frames exactly!
         self.assertEqual(frames[-1] - frames[6], 15)  # type: ignore[operator]
+
+    def test_pc_1080p_60hz_oversampling_closure_1_8_speed_and_occlusions(self) -> None:
+        """Full 1,280-frame PC 1080p cycle at 60 Hz capture under Closure <0 (1/8 speed) & occlusions."""
+        profile = resolve_profile("pc_1080p")
+        lut = SealBarLUT.load(Path(__file__).resolve().parents[1] / "configs" / "lut" / "pc_1080p.json")
+        clock = OrangeClock(profile, lut=lut, sampling_hz=60.0)
+
+        orange = (252, 83, 17)
+        dark = (10, 10, 12)
+        white = (255, 255, 255)
+        portrait = (168, 86, 64)
+        skill_icon = (245, 215, 70)  # Bright yellow-white icon (rejected by is_orange)
+
+        prev_total: int | None = None
+        plateau_hits = 0
+        trough_hits = 0
+        reanchors = 0
+        last_reading = None
+
+        # Simulate 1,280 logic frames sampled at 60 Hz (2 capture ticks per logic frame)
+        for logic_f in range(1280):
+            oc = (540 + logic_f) % 1200
+            fill = nominal_fill_px_for_oc(
+                oc,
+                full_px=750,
+                rise_frames=1140,
+                peak_frames=0,
+                bar_width=748.8,
+                bar_offset=0.95,
+                scan_pad=2,
+            )
+            raw_fill = max(0, fill - 2) if fill >= 2 else 0
+
+            # Closure < 0 worst-case 1/8 speed: 162px / 240 frames = 0.675 px/frame,
+            # plus a 75-frame (2.5s) negative-DP dead-zone where white bar sits at 0.
+            if 200 <= logic_f < 275:
+                cb_fill = 0
+            else:
+                cb_fill = int(math.floor((logic_f * 0.675) % 162))
+
+            for sub_tick in range(2):
+                t_s = (logic_f * 2 + sub_tick) / 60.0
+
+                def _sampler(
+                    roi: Rect,
+                    rf: int = raw_fill,
+                    cf: int = cb_fill,
+                    lf: int = logic_f,
+                ):
+                    if roi == profile.seal_bar_roi:
+                        row = [orange] * rf + [dark] * (roi.width - rf)
+                        # Left-edge Closure E2 portrait occlusion during operator selection (0..18px)
+                        if 80 <= lf < 140 and rf > 30:
+                            for idx in range(18):
+                                row[idx] = portrait
+                        # Mid-bar top-lane skill-ready icon cut (22px gap > fill_gap_tol=12)
+                        if 320 <= lf < 360 and rf > 260:
+                            for idx in range(180, 202):
+                                row[idx] = skill_icon
+                        return row
+                    if roi == profile.cost_bar_roi:
+                        return [white] * cf + [dark] * (roi.width - cf)
+                    if roi == profile.battle_indicator_roi:
+                        return [orange] * 50 + [dark] * (roi.width - 50)
+                    return [dark] * roi.width
+
+                frame = Frame(
+                    width=1920,
+                    height=1080,
+                    timestamp_s=t_s,
+                    pixel_format="callable",
+                    row_sampler=_sampler,
+                )
+                r = clock.tick(frame)
+                if prev_total is not None and r.total_frame is not None:
+                    self.assertGreaterEqual(r.total_frame, prev_total)
+                if r.total_frame is not None:
+                    prev_total = r.total_frame
+                if r.note == "costbar_assist_plateau":
+                    plateau_hits += 1
+                elif r.note in ("falling_trough_zero", "costbar_assist_trough"):
+                    trough_hits += 1
+                elif "reanchor" in r.note:
+                    reanchors += 1
+                last_reading = r
+
+                # Verify exact frame 0 on battle entry
+                if logic_f == 0 and sub_tick == 0:
+                    self.assertEqual(r.total_frame, 0)
+                    self.assertEqual(r.oc, 540)
+
+        assert last_reading is not None and last_reading.total_frame is not None
+        self.assertEqual(last_reading.cycle, 1)
+        self.assertEqual(reanchors, 0)
+        self.assertGreater(plateau_hits, 200)
+        self.assertGreaterEqual(trough_hits, 1)
+        self.assertAlmostEqual(last_reading.total_frame, 1279, delta=1)
 
     def test_closure_negative_dp_dead_zone_immunity_in_dual_source_fuser(self) -> None:
         """Closure -2 negative-DP wrap drops costbar to 0 for multiple frames; fuser stays clean."""
@@ -89,14 +199,78 @@ class TestPc1080pEmpiricalCalibration(unittest.TestCase):
             )
             self.assertEqual(r_dead.subframe_offset, 0)
 
+    def test_bitblt_backend_raises_capture_error_on_invalid_hwnd(self) -> None:
+        """Closed/restarted Arknights HWND raises CaptureError so RulerWorker auto-reconnects."""
+        backend = BitBltCaptureBackend()
+        backend._window = PCWindowInfo(
+            hwnd=999999,
+            title="明日方舟",
+            pid=1234,
+            client_rect=Rect(0, 0, 1920, 1080),
+            class_name="UnityWndClass",
+        )
+
+        class _FakeUser32:
+            def IsWindow(self, _hwnd: int) -> int:
+                return 0
+
+        backend._user32 = _FakeUser32()
+        backend._gdi32 = object()
+        with self.assertRaises(CaptureError):
+            backend.grab_frame()
+
+    def test_dib_surface_raii_stays_alive_while_frame_holds_reference(self) -> None:
+        """Zero-copy _DibSurface keeps GDI bitmap alive after backend.stop() until Frame is freed."""
+        from ark_costruler.capture.pc.bitblt import _DibSurface
+
+        deleted: list[tuple[str, int]] = []
+
+        class _FakeGdi32:
+            def SelectObject(self, hdc: int, obj: int) -> int:
+                deleted.append(("SelectObject", obj))
+                return 1
+
+            def DeleteObject(self, hbmp: int) -> int:
+                deleted.append(("DeleteObject", hbmp))
+                return 1
+
+            def DeleteDC(self, hdc: int) -> int:
+                deleted.append(("DeleteDC", hdc))
+                return 1
+
+        surface = _DibSurface(
+            gdi32=_FakeGdi32(),
+            hdc_mem=101,
+            hbmp=202,
+            old_obj=303,
+            raw_buf=bytearray(16),
+            arr_view=None,
+            width=2,
+            height=2,
+        )
+        frame = Frame(
+            width=2,
+            height=2,
+            timestamp_s=0.0,
+            pixels=memoryview(surface.raw_buf),
+            pixel_format="bgra",
+            metadata={"_surface_owner": surface},
+        )
+        del surface
+        # Frame still holds _surface_owner -> GDI resources must NOT be deleted yet
+        self.assertEqual(deleted, [])
+        del frame
+        # Dropping Frame triggers deterministic RAII cleanup
+        self.assertEqual(deleted, [("SelectObject", 303), ("DeleteObject", 202), ("DeleteDC", 101)])
+
     def test_cli_calibrate_from_trace_offline(self) -> None:
         records = []
         for step in range(int(PERIOD_FRAMES * 2.8)):
-            oc = (step + 541) % PERIOD_FRAMES
-            if oc <= 1139:
-                raw = round(748.0 * oc / 1139.0)
+            oc = (step + 540) % PERIOD_FRAMES
+            if oc <= 1140:
+                raw = max(0, round(748.8 * oc / 1140.0 - 0.95))
             else:
-                raw = max(0, int(748.0 - 12.5 * (oc - 1139)))
+                raw = max(0, round(748.8 * (1200 - oc) / 60.0 - 0.95))
             records.append({"t": round(step / 30.0, 4), "raw": raw})
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -108,14 +282,6 @@ class TestPc1080pEmpiricalCalibration(unittest.TestCase):
             self.assertEqual(rc, 0)
 
     def test_pc_1440p_profile_unity_4_3_model_and_cli_pc_hud_parser(self) -> None:
-        from unittest.mock import patch
-
-        from ark_costruler.capture.pc.window import PCWindowInfo
-        from ark_costruler.cli import _auto_select_pc_profile, build_parser
-        from ark_costruler.core.clock import OrangeClock
-        from ark_costruler.core.lut import nominal_fill_px_for_oc
-        from ark_costruler.types import Frame, Rect, Resolution
-
         profile = resolve_profile("pc_1440p")
         self.assertEqual(profile.native_resolution, Resolution(2560, 1440))
         self.assertEqual(profile.lut.native_full_px, 1000)
@@ -173,10 +339,10 @@ class TestPc1080pEmpiricalCalibration(unittest.TestCase):
         self.assertEqual(last_reading.cycle, 1)
         self.assertAlmostEqual(last_reading.total_frame, 1249, delta=2)
 
-        # Verify pc-hud parser defaults to pc_1440p + auto backend + port 2606
+        # Verify pc-hud parser defaults to auto profile + auto backend + port 2606
         parser = build_parser()
         ns = parser.parse_args(["pc-hud"])
-        self.assertEqual(ns.profile, "pc_1440p")
+        self.assertEqual(ns.profile, "auto")
         self.assertEqual(ns.backend, "auto")
         self.assertEqual(ns.api_port, 2606)
 
@@ -188,7 +354,8 @@ class TestPc1080pEmpiricalCalibration(unittest.TestCase):
         with patch("ark_costruler.cli.PCWindowLocator.find_windows", return_value=fake_1080):
             self.assertEqual(_auto_select_pc_profile(requested_profile="auto"), "pc_1080p")
 
-        # Smoke-test probe-roi with pc_1440p replay
+        # Smoke-test probe-roi with pc_1080p and pc_1440p replay
+        self.assertEqual(cli_main(["probe-roi", "--profile", "pc_1080p", "--backend", "replay"]), 0)
         self.assertEqual(cli_main(["probe-roi", "--profile", "pc_1440p", "--backend", "replay"]), 0)
 
 

@@ -39,9 +39,18 @@ battle_indicator_roi:
   height: 40
 
 lut:
+  # Empirically verified on live Arknights.exe (1920x1080, ui_scaler=0.9) with 0/458 1X +
+  # 0/33 falling + 0/77 0.2x pixel-dwell error:
+  # - Unity 1080p reference bar = 832px -> PC 0.9x physical width = 832 * 0.9 = 748.8px exact
+  # - Rising: 1140 frames (38.000s, oc=0..1140), Falling: 60 frames (2.000s, oc=1141..1199)
+  # - raw_right(oc) = max(0, round(748.8 * p(oc) - 0.95)), battle entry at oc=540 (18.000s)
   native_full_px: 750
-  entry_offset: 541
+  entry_offset: 540
   period_frames: 1200
+  rise_frames: 1140
+  peak_frames: 0
+  nominal_bar_width: 748.8
+  nominal_bar_offset: 0.95
   builtin_lut_path: "configs/lut/pc_1080p.json"
   local_lut_path: "data/local_luts/pc_1080p.json"
 
