@@ -479,6 +479,7 @@ class TestStage4And5OcclusionEdgeCases(unittest.TestCase):
         fsm.cycle = 2
         fsm.last_fill_px = 501
         solver._ticks_since_sync = 3
+        solver._unpaused_since_sync_s = 0.05
         r_pend = solver.observe([431], is_paused=False, hz=60.0, dt_s=1.0 / 60.0)
         self.assertTrue(r_pend.frozen)
         self.assertEqual(r_pend.note, "reanchor_pending")
@@ -496,6 +497,68 @@ class TestStage4And5OcclusionEdgeCases(unittest.TestCase):
         self.assertTrue(r1.frozen)
         self.assertTrue(r2.frozen)
         self.assertEqual(r2.total_frame, f0)
+
+    def test_flaky_camera_pan_and_long_pause_never_fast_forward_one_cycle(self) -> None:
+        """Regression (live PC 1080p trace): wall-clock Gate ② blocks blinking VFX & +1 cycle jumps."""
+        lut = SealBarLUT.load(Path(__file__).resolve().parents[1] / "configs" / "lut" / "pc_1080p.json")
+        fsm = DirectionStateMachine(armed_threshold_px=630, fall_drop_px=11, near_empty_px=18)
+        solver = MonotonicSolver(lut, fsm, confirm_advance=8)
+
+        # 1. Seed at C3 RISING oc=429 (raw=283, F=3489) as in live PC 1080p trace [2935]
+        solver._anchor_frame = 3489
+        solver._anchor_oc = 429
+        solver._anchor_fill_px = 283
+        fsm.direction = Direction.RISING
+        fsm.cycle = 3
+        fsm.last_fill_px = 283
+        solver._traj_last_fill = 283
+
+        # Occluded by blinking VFX [337, 348, 350, 353] + ~1.0s pause + camera pan revealing [304..311]
+        hint = 3489
+        # 0.55s unpaused occluded by VFX at 337..353
+        for px in [337, 337, 337, 349, 337, 350, 353] + [337] * 10:
+            hint += 1
+            r = solver.observe([px], is_paused=False, hz=30.0, hint_frame=hint, dt_s=1.0 / 30.0)
+            self.assertTrue(r.frozen)
+            self.assertEqual(r.cycle, 3)
+        # 1.0s paused while VFX flickers [321, 337]
+        for _ in range(30):
+            r = solver.observe([321, 337], is_paused=True, hz=30.0, hint_frame=hint, dt_s=1.0 / 30.0)
+            self.assertTrue(r.frozen)
+        # Brief unpaused blink [337, 348, 350, 337, 337, 353] must NOT falsely confirm at +107f!
+        for px in [337, 348, 350, 337, 337, 353]:
+            hint += 1
+            r = solver.observe([px], is_paused=False, hz=30.0, hint_frame=hint, dt_s=1.0 / 30.0)
+            self.assertTrue(r.frozen)
+            self.assertEqual(r.total_frame, 3489)
+        # User pans camera -> real bar [304..311] returns cleanly in C3 (must NOT jump to C4!)
+        recovered = None
+        for px in [304, 305, 305, 306, 306, 307, 308, 309, 310, 311]:
+            hint += 1
+            r = solver.observe([px], is_paused=False, hz=30.0, hint_frame=hint, dt_s=1.0 / 30.0)
+            if not r.frozen:
+                recovered = r
+                break
+        self.assertIsNotNone(recovered)
+        assert recovered is not None
+        self.assertEqual(recovered.cycle, 3)
+        self.assertLess(recovered.total_frame, 3560)  # type: ignore[arg-type]
+
+        # 2. Even after a 2-minute pause during Flaky, a slightly lower fill_px must NEVER jump +1 cycle!
+        solver.reset()
+        solver._anchor_frame = 3596
+        solver._anchor_oc = 536
+        solver._anchor_fill_px = 353
+        fsm.direction = Direction.RISING
+        fsm.cycle = 3
+        fsm.last_fill_px = 353
+        solver._lost_sync = True
+        for _ in range(3600):  # 120 seconds paused at 30Hz
+            solver.observe([337], is_paused=True, hz=30.0, hint_frame=3596, dt_s=1.0 / 30.0)
+        for px in range(306, 316):
+            r = solver.observe([px], is_paused=False, hz=30.0, hint_frame=3596, dt_s=1.0 / 30.0)
+            self.assertEqual(r.cycle, 3)
+            self.assertTrue(r.frozen)
 
 
 class TestGameTimecode10thSecond(unittest.TestCase):

@@ -90,6 +90,9 @@ class MonotonicSolver:
         self._ticks_since_sync: int = 0
         self._lost_sync: bool = False
         self._lost_sync_elapsed_s: float = 0.0
+        self._unpaused_since_sync_s: float = 0.0
+        self._paused_since_sync_s: float = 0.0
+        self._has_wall_clock: bool = False
         self._paused_anchor_hits: int = 0
 
         # Tentative re-anchor accumulator
@@ -114,6 +117,9 @@ class MonotonicSolver:
         self._ticks_since_sync = 0
         self._lost_sync = False
         self._lost_sync_elapsed_s = 0.0
+        self._unpaused_since_sync_s = 0.0
+        self._paused_since_sync_s = 0.0
+        self._has_wall_clock = False
         self._paused_anchor_hits = 0
         self._clear_pending()
         self._rejected_recovery_branch = None
@@ -347,6 +353,8 @@ class MonotonicSolver:
         self._ticks_since_sync = 0
         self._lost_sync = False
         self._lost_sync_elapsed_s = 0.0
+        self._unpaused_since_sync_s = 0.0
+        self._paused_since_sync_s = 0.0
         self._paused_anchor_hits = 0
         self._traj_last_fill = sol.fill_px
         self._rejected_recovery_branch = None
@@ -422,6 +430,36 @@ class MonotonicSolver:
             return max(cap, 4)
         return cap
 
+    def _physical_room(
+        self,
+        cand: TentativeSolution,
+        *,
+        is_paused: bool,
+        cap_rise: int,
+        cap_tight: int,
+        hint_frame: int | None,
+    ) -> int:
+        """Gate ② physical upper bound on logical frame advance since last sync.
+
+        When real wall-clock ``dt_s`` is available, bound advance by true game-engine physics
+        (<= 65 fps unpaused to cover 2x speed, bounded paused T-step margin so long pauses
+        or 30/60 Hz polling never inflate room to 300 fps and trigger spurious +1 cycle jumps).
+        """
+        cap = cap_tight if (is_paused or not cand.rising) else cap_rise
+        if self._has_wall_clock:
+            unpaused_s = max(self._unpaused_since_sync_s, self._lost_sync_elapsed_s)
+            paused_margin = min(self._paused_since_sync_s * 5.0, 60.0)
+            phys_room = int(unpaused_s * 65.0 + paused_margin) + cap
+            if (
+                hint_frame is not None
+                and self._anchor_frame is not None
+                and hint_frame > self._anchor_frame
+            ):
+                hint_room = (hint_frame - self._anchor_frame) + 30
+                phys_room = max(phys_room, hint_room)
+            return phys_room
+        return cap * max(1, self._ticks_since_sync)
+
     def _select_recovery_candidate(
         self,
         candidates: Sequence[int],
@@ -430,7 +468,6 @@ class MonotonicSolver:
         hint_frame: int | None,
         cap_rise: int,
         cap_tight: int,
-        wall_room: int,
         allow_cross_phase: bool,
         only_jumps: bool = False,
         skip_branch: tuple[int, Direction] | None = None,
@@ -454,8 +491,13 @@ class MonotonicSolver:
                     allow_cross_phase=allow_cross_phase,
                 ):
                     continue
-                cap = cap_tight if (is_paused or not cand.rising) else cap_rise
-                room = max(cap * max(1, self._ticks_since_sync), wall_room)
+                room = self._physical_room(
+                    cand,
+                    is_paused=is_paused,
+                    cap_rise=cap_rise,
+                    cap_tight=cap_tight,
+                    hint_frame=hint_frame,
+                )
                 if cand.delta < 0 or cand.delta > room:
                     continue
                 if self._is_better_recovery(
@@ -572,8 +614,15 @@ class MonotonicSolver:
     ) -> SolverStepResult:
         """Process one tick's multi-candidate right edges and return the monotonic frame reading."""
         self._ticks_since_sync += 1
-        if self._lost_sync and dt_s > 0.0:
-            self._lost_sync_elapsed_s += min(dt_s, 1.0)
+        if dt_s > 0.0:
+            self._has_wall_clock = True
+            step_dt = min(dt_s, 1.0)
+            if is_paused:
+                self._paused_since_sync_s += step_dt
+            else:
+                self._unpaused_since_sync_s += step_dt
+                if self._lost_sync:
+                    self._lost_sync_elapsed_s += step_dt
 
         if not candidates:
             # Natural empty trough at the bottom of FALLING (oc=1199 -> cycle+1 oc=0..2):
@@ -682,6 +731,8 @@ class MonotonicSolver:
 
                 if is_paused:
                     self._ticks_since_sync = 0
+                    self._unpaused_since_sync_s = 0.0
+                    self._paused_since_sync_s = 0.0
                     self._clear_pending()
                     return SolverStepResult(
                         total_frame=self._anchor_frame,
@@ -705,7 +756,6 @@ class MonotonicSolver:
                     hint_frame=hint_frame,
                     cap_rise=cap_rise,
                     cap_tight=cap_tight,
-                    wall_room=0,
                     allow_cross_phase=bg_cross_phase,
                     only_jumps=True,
                     skip_branch=self._rejected_recovery_branch,
@@ -724,7 +774,6 @@ class MonotonicSolver:
                         hint_frame=hint_frame,
                         cap_rise=cap_rise,
                         cap_tight=cap_tight,
-                        wall_room=0,
                         allow_cross_phase=bg_cross_phase,
                         only_jumps=True,
                         skip_branch=self._rejected_recovery_branch,
@@ -763,14 +812,12 @@ class MonotonicSolver:
                 )
 
         # Tier 2: Desynced recovery or unanchored jump (no synced candidate matched).
-        wall_room = int(self._lost_sync_elapsed_s * 35.0) if self._lost_sync else 0
         best = self._select_recovery_candidate(
             candidates,
             is_paused=is_paused,
             hint_frame=hint_frame,
             cap_rise=cap_rise,
             cap_tight=cap_tight,
-            wall_room=wall_room,
             allow_cross_phase=self._lost_sync,
             skip_branch=self._rejected_recovery_branch,
         )
@@ -793,7 +840,6 @@ class MonotonicSolver:
                 hint_frame=hint_frame,
                 cap_rise=cap_rise,
                 cap_tight=cap_tight,
-                wall_room=wall_room,
                 allow_cross_phase=True,
                 skip_branch=self._rejected_recovery_branch,
             )
@@ -805,7 +851,6 @@ class MonotonicSolver:
                     hint_frame=hint_frame,
                     cap_rise=cap_rise,
                     cap_tight=cap_tight,
-                    wall_room=wall_room,
                     allow_cross_phase=True,
                 )
 
@@ -828,7 +873,6 @@ class MonotonicSolver:
                     hint_frame=hint_frame,
                     cap_rise=cap_rise,
                     cap_tight=cap_tight,
-                    wall_room=wall_room,
                     allow_cross_phase=True,
                     skip_branch=self._rejected_recovery_branch,
                     use_pending=False,
