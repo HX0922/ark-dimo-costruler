@@ -1,35 +1,56 @@
-name: Build Emulator Release (Windows & macOS)
+name: Build & Publish Release (Emulator + PC × Windows + macOS)
 
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional existing/new tag name to attach artifacts to a GitHub Release (leave blank for artifact-only build)"
+        description: "Optional existing/new tag name to attach all 4 artifacts to a GitHub Release (leave blank for artifact-only build)"
         required: false
         default: ""
   push:
     tags:
       - "v*"
       - "emulator-v*"
+      - "pc-v*"
 
 permissions:
   contents: write
 
 jobs:
-  build-emulator:
-    name: Build (${{ matrix.label }})
+  build-matrix:
+    name: Build (${{ matrix.variant }} · ${{ matrix.label }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - label: windows-x64
+          - variant: emulator
+            label: windows-x64
             os: windows-latest
+            build_script: scripts/build_emulator_dist.py
+            app_name: ark-dimo-costruler-emulator
             artifact_name: ark-dimo-costruler-emulator-windows
             artifact_path: dist/ark-dimo-costruler-emulator.exe
-          - label: macos-arm64
+          - variant: emulator
+            label: macos-arm64
             os: macos-latest
+            build_script: scripts/build_emulator_dist.py
+            app_name: ark-dimo-costruler-emulator
             artifact_name: ark-dimo-costruler-emulator-macos
             artifact_path: dist/ark-dimo-costruler-emulator-macos.zip
+          - variant: pc
+            label: windows-x64
+            os: windows-latest
+            build_script: scripts/build_pc_dist.py
+            app_name: ark-dimo-costruler-pc
+            artifact_name: ark-dimo-costruler-pc-windows
+            artifact_path: dist/ark-dimo-costruler-pc.exe
+          - variant: pc
+            label: macos-arm64
+            os: macos-latest
+            build_script: scripts/build_pc_dist.py
+            app_name: ark-dimo-costruler-pc
+            artifact_name: ark-dimo-costruler-pc-macos
+            artifact_path: dist/ark-dimo-costruler-pc-macos.zip
 
     runs-on: ${{ matrix.os }}
 
@@ -54,27 +75,28 @@ jobs:
         shell: bash
         run: PYTHONPATH=src python -m unittest discover -s tests -v
 
-      - name: Build Emulator binary into dist/
-        run: python scripts/build_emulator_dist.py
+      - name: Build ${{ matrix.variant }} binary into dist/
+        run: python ${{ matrix.build_script }}
 
       - name: Smoke-test packaged binary (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          if (-not (Test-Path "dist/ark-dimo-costruler-emulator.exe")) {
-            throw "Expected dist/ark-dimo-costruler-emulator.exe not found"
+          $target = "${{ matrix.artifact_path }}"
+          if (-not (Test-Path $target)) {
+            throw "Expected $target not found"
           }
-          $item = Get-Item "dist/ark-dimo-costruler-emulator.exe"
+          $item = Get-Item $target
           Write-Host "Built Windows binary: $($item.FullName) ($([math]::Round($item.Length / 1MB, 2)) MB)"
 
       - name: Smoke-test packaged bundle (macOS)
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          test -d "dist/ark-dimo-costruler-emulator.app"
-          test -f "dist/ark-dimo-costruler-emulator-macos.zip"
-          "dist/ark-dimo-costruler-emulator.app/Contents/MacOS/ark-dimo-costruler-emulator" doctor
-          ls -lh dist/ark-dimo-costruler-emulator-macos.zip
+          test -d "dist/${{ matrix.app_name }}.app"
+          test -f "${{ matrix.artifact_path }}"
+          "dist/${{ matrix.app_name }}.app/Contents/MacOS/${{ matrix.app_name }}" doctor
+          ls -lh "${{ matrix.artifact_path }}"
 
       - name: Upload distribution artifact
         uses: actions/upload-artifact@v4
@@ -84,8 +106,8 @@ jobs:
           if-no-files-found: error
 
   publish-release:
-    name: Publish GitHub Release
-    needs: build-emulator
+    name: Publish GitHub Release (4 Artifacts)
+    needs: build-matrix
     if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
     runs-on: ubuntu-latest
 
@@ -93,7 +115,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download built artifacts
+      - name: Download all 4 built artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -102,10 +124,15 @@ jobs:
       - name: Generate SHA256 checksums
         working-directory: release-assets
         run: |
-          sha256sum ark-dimo-costruler-emulator.exe ark-dimo-costruler-emulator-macos.zip > SHA256SUMS-emulator.txt
-          cat SHA256SUMS-emulator.txt
+          sha256sum \
+            ark-dimo-costruler-emulator.exe \
+            ark-dimo-costruler-emulator-macos.zip \
+            ark-dimo-costruler-pc.exe \
+            ark-dimo-costruler-pc-macos.zip \
+            > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
-      - name: Upload assets to GitHub Release
+      - name: Upload all 4 assets + checksums to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ inputs.release_tag || github.ref_name }}
@@ -114,13 +141,17 @@ jobs:
             gh release upload "$TAG_NAME" \
               release-assets/ark-dimo-costruler-emulator.exe \
               release-assets/ark-dimo-costruler-emulator-macos.zip \
-              release-assets/SHA256SUMS-emulator.txt \
+              release-assets/ark-dimo-costruler-pc.exe \
+              release-assets/ark-dimo-costruler-pc-macos.zip \
+              release-assets/SHA256SUMS.txt \
               --clobber
           else
             gh release create "$TAG_NAME" \
               release-assets/ark-dimo-costruler-emulator.exe \
               release-assets/ark-dimo-costruler-emulator-macos.zip \
-              release-assets/SHA256SUMS-emulator.txt \
+              release-assets/ark-dimo-costruler-pc.exe \
+              release-assets/ark-dimo-costruler-pc-macos.zip \
+              release-assets/SHA256SUMS.txt \
               --title "$TAG_NAME" \
               --generate-notes
           fi

@@ -1,8 +1,9 @@
-"""Build standalone Official PC Client binary into ``dist/`` using PyInstaller.
+"""Build standalone Official PC Client binaries into ``dist/`` using PyInstaller.
 
-Output:
+Outputs:
 - Windows: ``dist/ark-dimo-costruler-pc.exe`` (single-file windowed HUD executable,
   defaulting to 2560x1440 ``pc_1440p`` with bundled profiles and calibrated LUTs).
+- macOS:   ``dist/ark-dimo-costruler-pc.app`` + ``dist/ark-dimo-costruler-pc-macos.zip``
 
 Usage:
     python scripts/build_pc_dist.py
@@ -13,8 +14,10 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,6 +54,27 @@ EXCLUDED_MODULES: tuple[str, ...] = (
 )
 
 
+def _archive_macos_app(app_path: Path, zip_path: Path) -> None:
+    """Package a macOS ``.app`` bundle preserving symlinks & executable permissions."""
+    if zip_path.exists():
+        zip_path.unlink()
+    if shutil.which("codesign"):
+        subprocess.run(
+            ["codesign", "--force", "--deep", "--sign", "-", str(app_path)],
+            check=False,
+        )
+    if shutil.which("ditto"):
+        subprocess.run(
+            ["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", str(app_path), str(zip_path)],
+            check=True,
+        )
+        return
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for item in sorted(app_path.rglob("*")):
+            if item.is_file():
+                zf.write(item, item.relative_to(app_path.parent))
+
+
 def build(*, console: bool = False, clean: bool = True) -> Path:
     sep = ";" if os.name == "nt" else ":"
     DIST_DIR.mkdir(parents=True, exist_ok=True)
@@ -61,7 +85,6 @@ def build(*, console: bool = False, clean: bool = True) -> Path:
         "-m",
         "PyInstaller",
         "--noconfirm",
-        "--onefile",
         "--name",
         APP_NAME,
         "--distpath",
@@ -77,11 +100,23 @@ def build(*, console: bool = False, clean: bool = True) -> Path:
         "--add-data",
         f"{LUT_DIR}{sep}configs/lut",
         "--hidden-import",
-        "pystray._win32" if sys.platform == "win32" else "pystray._xorg",
+        "pystray._win32" if sys.platform == "win32" else "pystray._darwin",
     ]
     if clean:
         cmd.append("--clean")
-    cmd.append("--console" if console else "--windowed")
+
+    if sys.platform == "darwin":
+        cmd.extend(
+            [
+                "--onedir",
+                "--windowed",
+                "--osx-bundle-identifier",
+                "com.arkdimo.costruler.pc",
+            ]
+        )
+    else:
+        cmd.append("--onefile")
+        cmd.append("--console" if console else "--windowed")
 
     for mod in EXCLUDED_MODULES:
         cmd.extend(["--exclude-module", mod])
@@ -89,6 +124,16 @@ def build(*, console: bool = False, clean: bool = True) -> Path:
     cmd.append(str(ENTRY_SCRIPT))
     print("Running:", " ".join(cmd))
     subprocess.run(cmd, cwd=str(ROOT), check=True)
+
+    if sys.platform == "darwin":
+        app_path = DIST_DIR / f"{APP_NAME}.app"
+        zip_path = DIST_DIR / f"{APP_NAME}-macos.zip"
+        if app_path.is_dir():
+            _archive_macos_app(app_path, zip_path)
+            size_mb = zip_path.stat().st_size / (1024 * 1024)
+            print(f"Built macOS bundle: {app_path}")
+            print(f"Built macOS archive: {zip_path} ({size_mb:.1f} MB)")
+        return app_path
 
     exe_path = DIST_DIR / (f"{APP_NAME}.exe" if sys.platform == "win32" else APP_NAME)
     size_mb = exe_path.stat().st_size / (1024 * 1024) if exe_path.is_file() else 0.0

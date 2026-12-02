@@ -2,7 +2,7 @@
 
 Defaults to the 2560x1440 PC profile (``pc_1440p``) and supports both source execution
 (``python scripts/launch_pc_ruler.py``) and PyInstaller frozen executables
-(``ark-dimo-costruler-pc.exe``).
+(``ark-dimo-costruler-pc.exe`` / ``.app``).
 """
 
 from __future__ import annotations
@@ -24,6 +24,15 @@ def _build_argv(raw_args: list[str]) -> list[str]:
     known_subcommands = {"doctor", "list-targets", "run", "calibrate", "probe-roi", "mumu-hud", "pc-hud"}
     if raw_args and raw_args[0] in known_subcommands:
         return raw_args
+    if sys.platform == "darwin" and "--backend" not in raw_args:
+        return [
+            "pc-hud",
+            "--profile",
+            "pc_1440p",
+            "--backend",
+            "replay",
+            *raw_args,
+        ]
     return ["pc-hud", *raw_args]
 
 

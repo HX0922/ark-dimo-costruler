@@ -352,10 +352,18 @@ def _cmd_pc_hud(args: argparse.Namespace) -> int:
         hwnd=args.hwnd,
     )
     profile = resolve_profile(profile_name)
-    backend_kwargs: dict[str, object] = {}
-    if args.hwnd is not None:
-        backend_kwargs["hwnd"] = int(args.hwnd)
-    backend = create_backend(args.backend, profile=profile, **backend_kwargs)
+    if args.backend == "replay":
+        backend = _build_replay_backend(profile_name, total_ticks=profile.lut.period_frames * 2, loop=True)
+    elif args.backend == "dir_replay":
+        if not args.replay_dir:
+            print("--replay-dir is required when --backend dir_replay", file=sys.stderr)
+            return 2
+        backend = create_backend("dir_replay", directory=Path(args.replay_dir), hz=profile.capture.target_hz)
+    else:
+        backend_kwargs: dict[str, object] = {}
+        if args.hwnd is not None:
+            backend_kwargs["hwnd"] = int(args.hwnd)
+        backend = create_backend(args.backend, profile=profile, **backend_kwargs)
     engine = RulerEngine(profile=profile, backend=backend)
 
     api_server: CompatApiServer | None = None
@@ -492,8 +500,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_pc.add_argument(
         "--backend",
         default="auto",
-        help="PC capture backend: auto|bitblt|wgc (auto prefers wgc if installed, else zero-dep bitblt).",
+        help="PC capture backend: auto|bitblt|wgc|replay|dir_replay (auto prefers wgc if installed, else bitblt).",
     )
+    p_pc.add_argument("--replay-dir", default=None, help="Image directory when --backend dir_replay.")
     p_pc.add_argument(
         "--hwnd",
         type=int,

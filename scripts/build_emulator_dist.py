@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 APP_NAME = "ark-dimo-costruler-emulator"
 ENTRY_SCRIPT = ROOT / "scripts" / "launch_mumu_ruler.py"
 PROFILES_DIR = ROOT / "configs" / "profiles"
+LUT_DIR = ROOT / "configs" / "lut"
 DIST_DIR = ROOT / "dist"
 BUILD_DIR = ROOT / "build" / "emulator"
 
@@ -96,6 +97,8 @@ def build(*, console: bool = False, clean: bool = True) -> Path:
         str(ROOT / "src"),
         "--add-data",
         f"{PROFILES_DIR}{sep}configs/profiles",
+        "--add-data",
+        f"{LUT_DIR}{sep}configs/lut",
         "--hidden-import",
         "pystray._win32" if sys.platform == "win32" else "pystray._darwin",
     ]
