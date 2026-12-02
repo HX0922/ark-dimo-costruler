@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from ark_costruler.config import ProfileConfig
 from ark_costruler.core.battle_state import BattleStateDetector
-from ark_costruler.core.color import extract_row_rgb
+from ark_costruler.core.color import extract_row_rgb, is_orange
 from ark_costruler.core.costbar import CostBarFallback
 from ark_costruler.core.direction import DirectionStateMachine
 from ark_costruler.core.frontend import extract_candidates
@@ -12,7 +12,7 @@ from ark_costruler.core.fusion import DualSourceFuser
 from ark_costruler.core.lut import SealBarLUT, build_nominal_lut, is_native_resolution
 from ark_costruler.core.solver import MonotonicSolver
 from ark_costruler.core.subpixel import CursorSubpixelTracker
-from ark_costruler.types import ClockReading, ClockSource, Direction, Frame, PlatformKind
+from ark_costruler.types import ClockReading, ClockSource, Direction, Frame, PlatformKind, Rect
 
 
 class OrangeClock:
@@ -30,12 +30,13 @@ class OrangeClock:
         profile: ProfileConfig,
         *,
         lut: SealBarLUT | None = None,
+        alt_lut: SealBarLUT | None = None,
         costbar: CostBarFallback | None = None,
         battle_detector: BattleStateDetector | None = None,
         sampling_hz: float | None = None,
     ) -> None:
         self.profile = profile
-        self.lut = lut or build_nominal_lut(
+        self._primary_lut = lut or build_nominal_lut(
             full_px=profile.lut.native_full_px,
             period_frames=profile.lut.period_frames,
             rise_frames=profile.lut.rise_frames,
@@ -48,6 +49,27 @@ class OrangeClock:
             native_height=profile.native_resolution.height,
             profile=profile.name,
         )
+        self._alt_lut: SealBarLUT | None = None
+        if profile.alt_ui_scale is not None:
+            alt = profile.alt_ui_scale
+            self._alt_lut = alt_lut or build_nominal_lut(
+                full_px=alt.native_full_px,
+                period_frames=profile.lut.period_frames,
+                rise_frames=profile.lut.rise_frames,
+                peak_frames=profile.lut.peak_frames,
+                bar_width=alt.nominal_bar_width,
+                bar_offset=alt.nominal_bar_offset,
+                scan_pad=profile.solver.scan_pad,
+                entry_offset=profile.lut.entry_offset,
+                native_width=profile.native_resolution.width,
+                native_height=profile.native_resolution.height,
+                profile=f"{profile.name}_ui{int(round(alt.ui_scaler * 100))}",
+            )
+        self.lut = self._primary_lut
+        self._active_ui_scale_is_alt: bool = False
+        self._alt_switch_hits: int = 0
+        self.active_seal_roi: Rect = profile.seal_bar_roi
+        self.active_cost_roi: Rect = profile.cost_bar_roi
         self.fsm = DirectionStateMachine(
             armed_threshold_px=profile.solver.armed_threshold_px,
             fall_drop_px=profile.solver.fall_drop_px,
@@ -66,9 +88,10 @@ class OrangeClock:
             subpixel_mode = "pc_1440p_cursor_width"
         else:
             subpixel_mode = "disabled"
+        self._primary_subpixel_enabled: bool = subpixel_mode != "disabled"
         self.cursor_subpixel = CursorSubpixelTracker(
             profile.seal_bar_roi,
-            enabled=(subpixel_mode != "disabled"),
+            enabled=self._primary_subpixel_enabled,
             mode=subpixel_mode,
         )
         self.battle_detector = battle_detector or BattleStateDetector(
@@ -100,9 +123,48 @@ class OrangeClock:
         self._secondary_assist_frames = 0
         self._plateau_assist_frames = 0
         self._flaky = False
+        self._alt_switch_hits = 0
+
+    @property
+    def active_ui_scaler(self) -> float:
+        if self._active_ui_scale_is_alt and self.profile.alt_ui_scale is not None:
+            return self.profile.alt_ui_scale.ui_scaler
+        return self.profile.capture.ui_scaler
+
+    def _apply_ui_scale(self, use_alt: bool) -> None:
+        """Hot-switch between primary (e.g. 90%) and alternate (e.g. 100%) in-game UI scale."""
+        alt = self.profile.alt_ui_scale
+        if use_alt and alt is not None and self._alt_lut is not None:
+            self._active_ui_scale_is_alt = True
+            self.active_seal_roi = alt.seal_bar_roi
+            self.active_cost_roi = alt.cost_bar_roi
+            self.lut = self._alt_lut
+            self.fsm.armed_threshold_px = alt.armed_threshold_px
+            self.fsm.fall_drop_px = alt.fall_drop_px
+            self.fsm.near_empty_px = alt.near_empty_px
+        else:
+            self._active_ui_scale_is_alt = False
+            self.active_seal_roi = self.profile.seal_bar_roi
+            self.active_cost_roi = self.profile.cost_bar_roi
+            self.lut = self._primary_lut
+            self.fsm.armed_threshold_px = self.profile.solver.armed_threshold_px
+            self.fsm.fall_drop_px = self.profile.solver.fall_drop_px
+            self.fsm.near_empty_px = self.profile.solver.near_empty_px
+        self.costbar.cost_bar_roi = self.active_cost_roi
+        self.costbar.reset()
+        self.solver.update_lut(self.lut)
+        self.solver.reset()
+        self.cursor_subpixel.seal_bar_roi = self.active_seal_roi
+        self.cursor_subpixel.enabled = (not self._active_ui_scale_is_alt) and self._primary_subpixel_enabled
+        self.cursor_subpixel.reset()
+        self._alt_switch_hits = 0
 
     def install_lut(self, lut: SealBarLUT) -> None:
         """Hot-swap LUT (e.g. immediately after on-device self-calibration)."""
+        if self._active_ui_scale_is_alt and self.profile.alt_ui_scale is not None:
+            self._alt_lut = lut
+        else:
+            self._primary_lut = lut
         self.lut = lut
         self.solver.update_lut(lut)
 
@@ -129,13 +191,41 @@ class OrangeClock:
         candidates: list[int] = []
         seal_row = []
         if native_ok:
-            seal_row = extract_row_rgb(frame, self.profile.seal_bar_roi)
+            seal_row = extract_row_rgb(frame, self.active_seal_roi)
             candidates = extract_candidates(
                 seal_row,
                 fill_gap_tol=self.profile.solver.fill_gap_tol,
                 scan_pad=self.profile.solver.scan_pad,
                 max_candidates=self.profile.solver.max_candidates,
             )
+            # Before locking onto a battle, check the alternate UI scale track (e.g. PC 100% vs 90%)
+            # whenever the active track has no orange bar. Require a genuine left-anchored orange bar
+            # (>= 6 orange pixels in x=0..23 and candidate >= 20px) for 2 consecutive ticks.
+            if not candidates and not self._seen_valid_fill_this_battle and self.profile.alt_ui_scale is not None:
+                other_use_alt = not self._active_ui_scale_is_alt
+                other_roi = (
+                    self.profile.alt_ui_scale.seal_bar_roi
+                    if other_use_alt
+                    else self.profile.seal_bar_roi
+                )
+                other_row = extract_row_rgb(frame, other_roi)
+                other_cands = extract_candidates(
+                    other_row,
+                    fill_gap_tol=self.profile.solver.fill_gap_tol,
+                    scan_pad=self.profile.solver.scan_pad,
+                    max_candidates=self.profile.solver.max_candidates,
+                )
+                left_orange = sum(1 for px in other_row[:24] if is_orange(px))
+                if other_cands and max(other_cands) >= 20 and left_orange >= 6:
+                    self._alt_switch_hits += 1
+                    if self._alt_switch_hits >= 2:
+                        self._apply_ui_scale(other_use_alt)
+                        seal_row = other_row
+                        candidates = other_cands
+                else:
+                    self._alt_switch_hits = 0
+            elif candidates:
+                self._alt_switch_hits = 0
 
         state = self.battle_detector.detect(
             frame,

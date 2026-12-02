@@ -66,6 +66,23 @@ class CaptureConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class AltUiScaleConfig:
+    """Optional alternate in-game UI scale layout (e.g. PC 100% vs default 90%)."""
+
+    ui_scaler: float
+    seal_bar_roi: Rect
+    cost_bar_roi: Rect
+    native_full_px: int
+    nominal_bar_width: float | None = None
+    nominal_bar_offset: float = 0.0
+    builtin_lut_path: str | None = None
+    local_lut_path: str | None = None
+    armed_threshold_px: int = 700
+    fall_drop_px: int = 12
+    near_empty_px: int = 20
+
+
+@dataclass(frozen=True, slots=True)
 class ProfileConfig:
     name: str
     platform: PlatformKind
@@ -78,6 +95,7 @@ class ProfileConfig:
     lut: LutConfig = field(default_factory=LutConfig)
     solver: SolverConfig = field(default_factory=SolverConfig)
     capture: CaptureConfig = field(default_factory=CaptureConfig)
+    alt_ui_scale: AltUiScaleConfig | None = None
 
     @property
     def is_1080p(self) -> bool:
@@ -191,6 +209,31 @@ def load_profile(path: str | Path) -> ProfileConfig:
     lut_raw = raw.get("lut", {})
     solver_raw = raw.get("solver", {})
     cap_raw = raw.get("capture", {})
+    alt_raw = raw.get("alt_ui_scale")
+
+    alt_cfg: AltUiScaleConfig | None = None
+    if isinstance(alt_raw, dict):
+        alt_cfg = AltUiScaleConfig(
+            ui_scaler=float(alt_raw.get("ui_scaler", 1.0)),
+            seal_bar_roi=_parse_rect(alt_raw["seal_bar_roi"]),
+            cost_bar_roi=_parse_rect(alt_raw["cost_bar_roi"]),
+            native_full_px=int(alt_raw["native_full_px"]),
+            nominal_bar_width=(
+                float(alt_raw["nominal_bar_width"])
+                if alt_raw.get("nominal_bar_width") is not None
+                else None
+            ),
+            nominal_bar_offset=float(alt_raw.get("nominal_bar_offset", 0.0)),
+            builtin_lut_path=(
+                str(alt_raw["builtin_lut_path"]) if alt_raw.get("builtin_lut_path") else None
+            ),
+            local_lut_path=(
+                str(alt_raw["local_lut_path"]) if alt_raw.get("local_lut_path") else None
+            ),
+            armed_threshold_px=int(alt_raw.get("armed_threshold_px", 700)),
+            fall_drop_px=int(alt_raw.get("fall_drop_px", 12)),
+            near_empty_px=int(alt_raw.get("near_empty_px", 20)),
+        )
 
     return ProfileConfig(
         name=str(raw["name"]),
@@ -235,6 +278,7 @@ def load_profile(path: str | Path) -> ProfileConfig:
             crop_client_area=bool(cap_raw.get("crop_client_area", True)),
             ui_scaler=float(cap_raw.get("ui_scaler", 1.0)),
         ),
+        alt_ui_scale=alt_cfg,
     )
 
 

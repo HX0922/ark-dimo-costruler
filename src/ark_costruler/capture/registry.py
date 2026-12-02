@@ -80,15 +80,16 @@ def create_backend(
         kwargs.setdefault("title_patterns", profile.capture.window_title_patterns)
         kwargs.setdefault("process_names", profile.capture.process_names)
         if not kwargs.get("full_frame", False):
-            kwargs.setdefault(
-                "rois",
-                (
-                    profile.seal_bar_roi,
-                    profile.cost_bar_roi,
-                    profile.battle_indicator_roi,
-                    profile.pause_indicator_roi,
-                ),
-            )
+            roi_list = [
+                profile.seal_bar_roi,
+                profile.cost_bar_roi,
+                profile.battle_indicator_roi,
+                profile.pause_indicator_roi,
+            ]
+            if profile.alt_ui_scale is not None:
+                roi_list.append(profile.alt_ui_scale.seal_bar_roi)
+                roi_list.append(profile.alt_ui_scale.cost_bar_roi)
+            kwargs.setdefault("rois", tuple(roi_list))
     elif key == "bitblt" and profile is not None:
         kwargs.setdefault("title_patterns", profile.capture.window_title_patterns)
         kwargs.setdefault("process_names", profile.capture.process_names)

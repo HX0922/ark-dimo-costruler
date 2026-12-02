@@ -72,3 +72,28 @@ capture:
     - "Arknights.exe"
   crop_client_area: true
   ui_scaler: 0.9              # Official PC client default ~90% HUD scale vs mobile/emulator
+
+# Alternate 100% UI scale layout (when player drags PC in-game UI scale slider to 100% / right end)
+# Empirically calibrated on live Arknights.exe (1920x1080, ui_scaler=1.0):
+# - 0/52 falling pixel error, 0.00f drift across full Cycle 0 + Cycle 1 (1106f)
+# - width capped at 832 (x=546..1377) to stop before the x=1382 right-border flash
+alt_ui_scale:
+  ui_scaler: 1.0
+  seal_bar_roi:
+    x: 546
+    y: 109
+    width: 832
+    height: 10
+  cost_bar_roi:
+    x: 1740
+    y: 811
+    width: 180
+    height: 6
+  native_full_px: 832
+  nominal_bar_width: 832.0
+  nominal_bar_offset: 1.5
+  builtin_lut_path: "configs/lut/pc_1080p_ui100.json"
+  local_lut_path: "data/local_luts/pc_1080p_ui100.json"
+  armed_threshold_px: 700
+  fall_drop_px: 12
+  near_empty_px: 20

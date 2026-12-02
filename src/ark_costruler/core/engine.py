@@ -48,7 +48,21 @@ class RulerEngine:
         self.profile = profile
         self.backend = backend
 
+        def _load_first_lut(paths: tuple[str | None, ...]) -> SealBarLUT | None:
+            for raw_path in paths:
+                if not raw_path:
+                    continue
+                candidate = Path(raw_path)
+                if candidate.is_file():
+                    return SealBarLUT.load(candidate)
+                for root in search_roots:
+                    alt = root / raw_path
+                    if alt.is_file():
+                        return SealBarLUT.load(alt)
+            return None
+
         loaded_lut: SealBarLUT | None = None
+        loaded_alt_lut: SealBarLUT | None = None
         if auto_load_local_lut:
             import sys
 
@@ -60,22 +74,13 @@ class RulerEngine:
                 search_roots.append(Path(sys.executable).resolve().parent)
             search_roots.append(Path(__file__).resolve().parents[3])
 
-            for raw_path in (profile.lut.local_lut_path, profile.lut.builtin_lut_path):
-                if not raw_path:
-                    continue
-                candidate = Path(raw_path)
-                if candidate.is_file():
-                    loaded_lut = SealBarLUT.load(candidate)
-                    break
-                for root in search_roots:
-                    alt = root / raw_path
-                    if alt.is_file():
-                        loaded_lut = SealBarLUT.load(alt)
-                        break
-                if loaded_lut is not None:
-                    break
+            loaded_lut = _load_first_lut((profile.lut.local_lut_path, profile.lut.builtin_lut_path))
+            if profile.alt_ui_scale is not None:
+                loaded_alt_lut = _load_first_lut(
+                    (profile.alt_ui_scale.local_lut_path, profile.alt_ui_scale.builtin_lut_path)
+                )
 
-        self.clock = clock or OrangeClock(profile, lut=loaded_lut)
+        self.clock = clock or OrangeClock(profile, lut=loaded_lut, alt_lut=loaded_alt_lut)
         self._display_mode: str = display_mode
         self._timer_offset: int = 0
         self._undo_timer_offset: int | None = None
@@ -215,7 +220,7 @@ class RulerEngine:
         reading = self.clock.tick(frame)
 
         if self._calibrator is not None:
-            row = extract_row_rgb(frame, self.profile.seal_bar_roi)
+            row = extract_row_rgb(frame, self.clock.active_seal_roi)
             cands = extract_candidates(
                 row,
                 fill_gap_tol=self.profile.solver.fill_gap_tol,
@@ -310,7 +315,14 @@ class RulerEngine:
         if save:
             import sys
 
-            save_path = Path(self.profile.lut.local_lut_path)
+            raw_local = self.profile.lut.local_lut_path
+            if (
+                self.clock._active_ui_scale_is_alt
+                and self.profile.alt_ui_scale is not None
+                and self.profile.alt_ui_scale.local_lut_path
+            ):
+                raw_local = self.profile.alt_ui_scale.local_lut_path
+            save_path = Path(raw_local)
             if not save_path.is_absolute() and getattr(sys, "frozen", False):
                 save_path = Path(sys.executable).resolve().parent / save_path
         result = self._calibrator.finalize(

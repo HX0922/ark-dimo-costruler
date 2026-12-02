@@ -54,8 +54,8 @@ def _build_debug_probe(engine: RulerEngine) -> dict[str, Any]:
 
     report = probe_frame_rois(frame, profile, auto_scan=True)
 
-    # Scan detailed rows around seal_bar_roi (y-12..bottom+14, x-80..right+80) to find exact bar edges
-    sroi = profile.seal_bar_roi
+    # Scan detailed rows around active seal_bar_roi (y-12..bottom+14, x-80..right+80) to find exact bar edges
+    sroi = engine.clock.active_seal_roi
     sx0 = max(0, sroi.x - 80)
     sx1 = min(frame.width, sroi.right + 80)
     sy0 = max(0, sroi.y - 12)
@@ -70,8 +70,8 @@ def _build_debug_probe(engine: RulerEngine) -> dict[str, Any]:
             sample_mid = row[(runs[0].start + runs[0].right_edge) // 2]
             seal_rows_summary.append({"y": y, "runs_abs": abs_runs, "mid_rgb": list(sample_mid)})
 
-    # Scan detailed rows around cost_bar_roi (y-12..bottom+12, x-60..right)
-    croi = profile.cost_bar_roi
+    # Scan detailed rows around active cost_bar_roi (y-12..bottom+12, x-60..right)
+    croi = engine.clock.active_cost_roi
     cx0 = max(0, croi.x - 60)
     cx1 = min(frame.width, croi.right)
     cy0 = max(0, croi.y - 12)
@@ -114,6 +114,7 @@ def _build_debug_probe(engine: RulerEngine) -> dict[str, Any]:
         "is_paused": report.is_paused,
         "configured_seal_roi": [sroi.x, sroi.y, sroi.width, sroi.height],
         "configured_cost_roi": [croi.x, croi.y, croi.width, croi.height],
+        "active_ui_scaler": engine.clock.active_ui_scaler,
         "seal_candidates_px": list(report.seal_candidates_px),
         "seal_median_rgb": list(report.seal_median_rgb) if report.seal_median_rgb else None,
         "cost_white_px": report.cost_white_px,

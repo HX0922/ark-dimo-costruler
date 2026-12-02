@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from ark_costruler.capture.base import CaptureError
 from ark_costruler.capture.pc.bitblt import BitBltCaptureBackend
-from ark_costruler.capture.pc.window import PCWindowInfo
+from ark_costruler.capture.pc.window import PCWindowInfo, format_resolution_guidance
 from ark_costruler.capture.replay import SyntheticSealReplayBackend
 from ark_costruler.cli import _auto_select_pc_profile, build_parser, main as cli_main
 from ark_costruler.config import resolve_profile
@@ -398,6 +398,118 @@ class TestPc1080pEmpiricalCalibration(unittest.TestCase):
                 self.assertEqual(mod._build_argv(["doctor"], default_profile="emulator_1440p"), ["doctor"])
                 argv_emu = mod._build_argv([], default_profile="emulator_1440p")
                 self.assertIn("emulator_1440p", argv_emu)
+
+    def test_format_resolution_guidance_normal_and_ultrawide_monitors(self) -> None:
+        res_1080 = Resolution(1920, 1080)
+        res_1440 = Resolution(2560, 1440)
+
+        # Normal 16:9 screens matching profile resolution -> borderless fullscreen guidance
+        self.assertIn(
+            "无边框全屏",
+            format_resolution_guidance((1600, 900), res_1080, Resolution(1920, 1080)),
+        )
+        self.assertIn(
+            "无边框全屏",
+            format_resolution_guidance((1920, 1080), res_1440, Resolution(2560, 1440)),
+        )
+        # 16:9 screen smaller than 2K profile -> suggest 1080p build
+        self.assertIn(
+            "换1080p版",
+            format_resolution_guidance((1920, 1080), res_1440, Resolution(1920, 1080)),
+        )
+        # 16:9 screen larger than 1080p profile (e.g. 4K or 2K) -> suggest 1920x1080 windowed
+        msg_4k = format_resolution_guidance((3840, 2160), res_1080, Resolution(3840, 2160))
+        self.assertIn("1920x1080窗口", msg_4k)
+        self.assertNotIn("异形屏", msg_4k)
+
+        # Non-16:9 / ultrawide / 16:10 displays ("异形屏")
+        msg_uw_1080 = format_resolution_guidance((2560, 1080), res_1080, Resolution(2560, 1080))
+        self.assertIn("异形屏", msg_uw_1080)
+        self.assertIn("1920x1080窗口", msg_uw_1080)
+
+        msg_16_10_1440 = format_resolution_guidance((2560, 1600), res_1440, Resolution(2560, 1600))
+        self.assertIn("异形屏", msg_16_10_1440)
+        self.assertIn("2560x1440窗口", msg_16_10_1440)
+
+        # Ultrawide 3440x1440 cannot fit a windowed 2560x1440 (titlebar overflows height)
+        msg_uw_1440 = format_resolution_guidance((3440, 1440), res_1440, Resolution(3440, 1440))
+        self.assertIn("异形屏", msg_uw_1440)
+        self.assertIn("1080p版", msg_uw_1440)
+
+        # Unknown monitor fallback
+        msg_none = format_resolution_guidance((1600, 900), res_1080, None)
+        self.assertIn("无边框全屏", msg_none)
+        self.assertIn("1920x1080窗口", msg_none)
+
+    def test_pc_1080p_ui100_calibrated_lut_and_auto_switch(self) -> None:
+        """Verify calibrated pc_1080p 100% LUT autoloads and OrangeClock auto-switches 90% <-> 100%."""
+        profile = resolve_profile("pc_1080p")
+        assert profile.alt_ui_scale is not None
+        alt = profile.alt_ui_scale
+        self.assertAlmostEqual(alt.ui_scaler, 1.0, places=4)
+        self.assertEqual(alt.seal_bar_roi, Rect(546, 109, 832, 10))
+        self.assertEqual(alt.cost_bar_roi, Rect(1740, 811, 180, 6))
+        self.assertEqual(alt.native_full_px, 832)
+
+        engine = RulerEngine(profile, SyntheticSealReplayBackend(), auto_load_local_lut=True)
+        clock = engine.clock
+        assert clock._alt_lut is not None
+        self.assertTrue(clock._alt_lut.calibrated)
+        self.assertEqual(clock._alt_lut.lookup(395, Direction.RISING), 540)
+        self.assertEqual(clock._alt_lut.lookup(832, Direction.RISING), 1139)
+        self.assertEqual(clock._alt_lut.lookup(819, Direction.FALLING), 1141)
+        self.assertEqual(clock._alt_lut.lookup(14, Direction.FALLING), 1199)
+
+        # Simulate battle frames where only the 100% UI scale ROI has the orange seal bar & white DP bar
+        orange = (252, 83, 17)
+        dark = (10, 10, 12)
+        white = (255, 255, 255)
+
+        def _make_ui100_frame(t_s: float, raw_right: int, cb_white: int) -> Frame:
+            def _sampler(roi: Rect):
+                if roi == alt.seal_bar_roi:
+                    return [orange] * raw_right + [dark] * (roi.width - raw_right)
+                if roi == alt.cost_bar_roi:
+                    return [white] * cb_white + [dark] * (roi.width - cb_white)
+                if roi == profile.battle_indicator_roi:
+                    return [orange] * 40 + [dark] * (roi.width - 40)
+                return [dark] * roi.width
+
+            return Frame(
+                width=1920,
+                height=1080,
+                timestamp_s=t_s,
+                pixel_format="callable",
+                row_sampler=_sampler,
+            )
+
+        # Tick 1 hits alt_switch_hits=1; Tick 2 locks onto UI100 and switches both seal & costbar ROIs
+        r1 = clock.tick(_make_ui100_frame(0.0, 393, 25))
+        self.assertAlmostEqual(clock.active_ui_scaler, 0.9, places=4)
+        self.assertEqual(r1.note, "seal_not_seen_yet")
+
+        r2 = clock.tick(_make_ui100_frame(1.0 / 60.0, 393, 30))
+        self.assertAlmostEqual(clock.active_ui_scaler, 1.0, places=4)
+        self.assertEqual(clock.active_seal_roi, alt.seal_bar_roi)
+        self.assertEqual(clock.costbar.cost_bar_roi, alt.cost_bar_roi)
+        self.assertEqual(r2.total_frame, 0)
+        self.assertEqual(r2.oc, 540)
+        self.assertEqual(r2.costbar_px, 30)
+
+        # Verify subsequent DP bar movement is genuinely read from the 100% cost_bar_roi
+        r3 = clock.tick(_make_ui100_frame(2.0 / 60.0, 394, 42))
+        self.assertEqual(r3.costbar_px, 42)
+
+        # Verify pc_1440p disables 90%-specific cursor_subpixel when switching to 100% and re-enables at 90%
+        p1440 = resolve_profile("pc_1440p")
+        c1440 = OrangeClock(p1440)
+        self.assertTrue(c1440.cursor_subpixel.enabled)
+        c1440._apply_ui_scale(True)
+        self.assertFalse(c1440.cursor_subpixel.enabled)
+        self.assertEqual(c1440.costbar.cost_bar_roi, p1440.alt_ui_scale.cost_bar_roi)  # type: ignore[union-attr]
+        c1440._apply_ui_scale(False)
+        self.assertTrue(c1440.cursor_subpixel.enabled)
+        self.assertEqual(c1440.costbar.cost_bar_roi, p1440.cost_bar_roi)
 
 
 if __name__ == "__main__":

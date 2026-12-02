@@ -30,7 +30,11 @@ from ark_costruler.capture.emulator.window import (
     get_monitor_work_areas,
     rect_intersects_any,
 )
-from ark_costruler.capture.pc.window import PCWindowLocator
+from ark_costruler.capture.pc.window import (
+    PCWindowLocator,
+    format_resolution_guidance,
+    get_window_monitor_resolution,
+)
 from ark_costruler.compat.api_protocol import VALID_DISPLAY_MODES
 from ark_costruler.compat.timeline import TimelineNode, load_timeline
 from ark_costruler.core.engine import RulerEngine
@@ -196,6 +200,9 @@ class TkCostRulerOverlay:
         self._enable_hotkeys: bool = True
         self._enable_tray: bool = True
         self._cfg_cache: dict[tuple[int, str], Any] = {}
+        self._cached_monitor_res: Any = None
+        self._monitor_res_ticks: int = 0
+        self._seal_missing_ticks: int = 0
 
         self._mono_family = "Consolas" if sys.platform == "win32" else "DejaVu Sans Mono"
         self._ui_family = "Microsoft YaHei UI" if sys.platform == "win32" else "Sans"
@@ -1050,17 +1057,53 @@ class TkCostRulerOverlay:
         else:
             snap_now = self.engine.last_snapshot
             if snap_now is not None and snap_now.reading.note == "non_native_resolution":
-                fw, fh = snap_now.frame_resolution
-                nw = self.engine.profile.native_resolution.width
-                nh = self.engine.profile.native_resolution.height
-                status_text = f"{fw}x{fh}≠{nw}x{nh} (需原生全屏/无边框)"
+                self._seal_missing_ticks = 0
+                if self.engine.profile.platform == PlatformKind.PC:
+                    if self._cached_monitor_res is None or self._monitor_res_ticks % 120 == 0:
+                        win_obj = getattr(self.engine.backend, "_window", None)
+                        target_hwnd = getattr(win_obj, "hwnd", None) or getattr(self.engine.backend, "hwnd", None)
+                        self._cached_monitor_res = get_window_monitor_resolution(target_hwnd)
+                    self._monitor_res_ticks += 1
+                    status_text = format_resolution_guidance(
+                        snap_now.frame_resolution,
+                        self.engine.profile.native_resolution,
+                        self._cached_monitor_res,
+                    )
+                else:
+                    fw, fh = snap_now.frame_resolution
+                    nw = self.engine.profile.native_resolution.width
+                    nh = self.engine.profile.native_resolution.height
+                    status_text = f"{fw}x{fh}≠{nw}x{nh} (需原生分辨率)"
+            elif (
+                snap_now is not None
+                and snap_now.reading.note == "seal_not_seen_yet"
+                and self.engine.profile.platform == PlatformKind.PC
+                and self.engine.profile.alt_ui_scale is not None
+            ):
+                self._seal_missing_ticks += 1
+                if self._seal_missing_ticks >= 45:
+                    status_text = "未见印章条 (请设UI缩放90%或100%)"
+                else:
+                    lut_tag = "LUT:cal" if st.calibrated_lut else "LUT:nom"
+                    ui_tag = f" · UI{int(round(self.engine.clock.active_ui_scaler * 100))}"
+                    hz_tag = f"{tel.capture_hz:.0f}Hz" if tel.capture_hz > 0.5 else "--Hz"
+                    api_tag = f" · :{self.api_port}" if self.api_port > 0 else ""
+                    ct_tag = " [PASS]" if self.prefs.click_through else ""
+                    bname = getattr(self.engine.backend, "active_mode_label", self.engine.backend.name)
+                    status_text = f"{bname} {hz_tag} · {lut_tag}{ui_tag}{api_tag}{ct_tag}"
             else:
+                self._seal_missing_ticks = 0
                 lut_tag = "LUT:cal" if st.calibrated_lut else "LUT:nom"
+                ui_tag = (
+                    f" · UI{int(round(self.engine.clock.active_ui_scaler * 100))}"
+                    if self.engine.profile.alt_ui_scale is not None
+                    else ""
+                )
                 hz_tag = f"{tel.capture_hz:.0f}Hz" if tel.capture_hz > 0.5 else "--Hz"
                 api_tag = f" · :{self.api_port}" if self.api_port > 0 else ""
                 ct_tag = " [PASS]" if self.prefs.click_through else ""
                 bname = getattr(self.engine.backend, "active_mode_label", self.engine.backend.name)
-                status_text = f"{bname} {hz_tag} · {lut_tag}{api_tag}{ct_tag}"
+                status_text = f"{bname} {hz_tag} · {lut_tag}{ui_tag}{api_tag}{ct_tag}"
         self._cfg(self.status_label, text=status_text)
 
         if self._timeline_nodes:

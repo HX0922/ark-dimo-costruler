@@ -120,3 +120,69 @@ class PCWindowLocator:
     def find_primary(self) -> PCWindowInfo | None:
         windows = self.find_windows()
         return windows[0] if windows else None
+
+
+def get_window_monitor_resolution(hwnd: int | None = None) -> Resolution | None:
+    """Return the physical pixel resolution of the monitor containing ``hwnd`` (Windows DPI-aware)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes.wintypes as wt
+
+        PCWindowLocator.ensure_dpi_awareness()
+        user32 = ctypes.windll.user32
+
+        class _MONITORINFO(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wt.DWORD),
+                ("rcMonitor", wt.RECT),
+                ("rcWork", wt.RECT),
+                ("dwFlags", wt.DWORD),
+            ]
+
+        if hwnd:
+            hmon = user32.MonitorFromWindow(wt.HWND(int(hwnd)), wt.DWORD(2))  # MONITOR_DEFAULTTONEAREST
+        else:
+            hmon = user32.MonitorFromPoint(wt.POINT(0, 0), wt.DWORD(1))  # MONITOR_DEFAULTTOPRIMARY
+        if not hmon:
+            return None
+        info = _MONITORINFO()
+        info.cbSize = ctypes.sizeof(_MONITORINFO)
+        if not user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
+            return None
+        w = int(info.rcMonitor.right - info.rcMonitor.left)
+        h = int(info.rcMonitor.bottom - info.rcMonitor.top)
+        if w <= 0 or h <= 0:
+            return None
+        return Resolution(width=w, height=h)
+    except Exception:
+        return None
+
+
+def format_resolution_guidance(
+    frame_res: tuple[int, int],
+    native_res: Resolution,
+    monitor_res: Resolution | None,
+) -> str:
+    """Return user-facing guidance when captured game size != profile native resolution."""
+    fw, fh = frame_res
+    nw, nh = native_res.width, native_res.height
+    if monitor_res is None or monitor_res.height <= 0:
+        return f"{fw}x{fh}≠{nw}x{nh} (请设无边框全屏或{nw}x{nh}窗口)"
+
+    mw, mh = monitor_res.width, monitor_res.height
+    is_16_9 = abs((mw / mh) - (16.0 / 9.0)) < 0.02
+
+    if is_16_9:
+        if mw == nw and mh == nh:
+            return f"{fw}x{fh}≠{nw}x{nh} (请设无边框全屏)"
+        if mw < nw or mh < nh:
+            return f"屏幕{mw}x{mh}，请换1080p版"
+        return f"{fw}x{fh}≠{nw}x{nh} (请设{nw}x{nh}窗口)"
+
+    # Non-16:9 / ultrawide / 16:10 display ("异形屏")
+    if nw == 1920 and nh == 1080:
+        return f"{fw}x{fh} 异形屏，请设1920x1080窗口"
+    if mw >= nw and mh >= nh + 40:
+        return f"{fw}x{fh} 异形屏，请设{nw}x{nh}窗口"
+    return f"{fw}x{fh} 异形屏，请用1080p版设1920x1080窗口"
