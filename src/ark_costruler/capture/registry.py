@@ -11,7 +11,7 @@ from ark_costruler.capture.emulator import (
     MaaAdbCaptureBackend,
     MuMuCaptureBackend,
 )
-from ark_costruler.capture.pc import BitBltCaptureBackend, WgcCaptureBackend
+from ark_costruler.capture.pc import BitBltCaptureBackend, DxgiCaptureBackend, WgcCaptureBackend
 from ark_costruler.capture.replay import DirectoryReplayBackend, SyntheticSealReplayBackend
 from ark_costruler.config import ProfileConfig
 from ark_costruler.types import PlatformKind, TargetInfo
@@ -21,6 +21,7 @@ BACKEND_CLASSES: dict[str, type[CaptureBackend]] = {
     "maa": MaaAdbCaptureBackend,
     "ldplayer": LDPlayerCaptureBackend,
     "adb": AdbCaptureBackend,
+    "dxgi": DxgiCaptureBackend,
     "wgc": WgcCaptureBackend,
     "bitblt": BitBltCaptureBackend,
     "replay": SyntheticSealReplayBackend,
@@ -75,6 +76,19 @@ def create_backend(
     if key == "replay" and profile is not None:
         kwargs.setdefault("seal_roi", profile.seal_bar_roi)
         kwargs.setdefault("cost_roi", profile.cost_bar_roi)
+    elif key == "dxgi" and profile is not None:
+        kwargs.setdefault("title_patterns", profile.capture.window_title_patterns)
+        kwargs.setdefault("process_names", profile.capture.process_names)
+        if not kwargs.get("full_frame", False):
+            kwargs.setdefault(
+                "rois",
+                (
+                    profile.seal_bar_roi,
+                    profile.cost_bar_roi,
+                    profile.battle_indicator_roi,
+                    profile.pause_indicator_roi,
+                ),
+            )
     elif key in ("wgc", "bitblt") and profile is not None:
         kwargs.setdefault("title_patterns", profile.capture.window_title_patterns)
         kwargs.setdefault("process_names", profile.capture.process_names)

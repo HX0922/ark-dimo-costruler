@@ -195,6 +195,7 @@ class TkCostRulerOverlay:
         self._hwnd: int = 0
         self._enable_hotkeys: bool = True
         self._enable_tray: bool = True
+        self._cfg_cache: dict[tuple[int, str], Any] = {}
 
         self._mono_family = "Consolas" if sys.platform == "win32" else "DejaVu Sans Mono"
         self._ui_family = "Microsoft YaHei UI" if sys.platform == "win32" else "Sans"
@@ -970,24 +971,36 @@ class TkCostRulerOverlay:
             self._set_window_position(nx, ny)
             self._last_mumu_pos = cur
 
+    def _cfg(self, widget: Any, **kwargs: Any) -> None:
+        """Apply Tkinter ``configure`` options only when their values actually changed."""
+        wid = id(widget)
+        changed: dict[str, Any] = {}
+        for k, v in kwargs.items():
+            ck = (wid, k)
+            if self._cfg_cache.get(ck) != v:
+                self._cfg_cache[ck] = v
+                changed[k] = v
+        if changed:
+            widget.configure(**changed)
+
     def render(self, st: OverlayState, tel: WorkerTelemetry) -> None:
-        """Apply the latest ``OverlayState`` and ``WorkerTelemetry`` to widgets."""
+        """Apply the latest ``OverlayState`` and ``WorkerTelemetry`` to widgets (diff-cached)."""
         tc = st.timecode_text
         if "秒" in tc and "帧" in tc:
             sec_part, rest = tc.split("秒", 1)
             fr_part = rest.replace("帧", "")
-            self.sec_label.configure(text=sec_part)
-            self.fr_label.configure(text=fr_part)
+            self._cfg(self.sec_label, text=sec_part)
+            self._cfg(self.fr_label, text=fr_part)
         else:
-            self.sec_label.configure(text=tc)
-            self.fr_label.configure(text="")
-        self.frame_label.configure(text=st.frame_text)
-        self.pause_label.configure(text="PAUSE" if st.is_paused else "")
-        self.flaky_label.configure(text="Flaky" if st.is_flaky else "")
-        self.cycle_frame_label.configure(text=st.cycle_frame_text)
-        self.cycle_total_label.configure(text=st.cycle_total_text)
-        self.relative_label.configure(text=st.relative_text)
-        self.cycle_meta_label.configure(text=st.cycle_meta_text)
+            self._cfg(self.sec_label, text=tc)
+            self._cfg(self.fr_label, text="")
+        self._cfg(self.frame_label, text=st.frame_text)
+        self._cfg(self.pause_label, text="PAUSE" if st.is_paused else "")
+        self._cfg(self.flaky_label, text="Flaky" if st.is_flaky else "")
+        self._cfg(self.cycle_frame_label, text=st.cycle_frame_text)
+        self._cfg(self.cycle_total_label, text=st.cycle_total_text)
+        self._cfg(self.relative_label, text=st.relative_text)
+        self._cfg(self.cycle_meta_label, text=st.cycle_meta_text)
 
         flaky_alert = tel.connected and st.is_flaky
         self._apply_flaky_theme(flaky_alert)
@@ -1011,14 +1024,15 @@ class TkCostRulerOverlay:
             hairline_bg = st.hairline_color
             border_bg = BORDER_OCCLUDED if st.cursor_blocked else BORDER_COLOR
 
-        self.badge_label.configure(
+        self._cfg(
+            self.badge_label,
             text=badge_text,
             bg=badge_bg,
             fg="#ffffff" if flaky_alert else "#0a0e12",
         )
-        self.hairline.configure(height=hairline_h, bg=hairline_bg)
-        self.outer.configure(bg=border_bg)
-        self.root.configure(bg=border_bg)
+        self._cfg(self.hairline, height=hairline_h, bg=hairline_bg)
+        self._cfg(self.outer, bg=border_bg)
+        self._cfg(self.root, bg=border_bg)
 
         if self._toast_until_ticks > 0:
             self._toast_until_ticks -= 1
@@ -1038,31 +1052,33 @@ class TkCostRulerOverlay:
             hz_tag = f"{tel.capture_hz:.0f}Hz" if tel.capture_hz > 0.5 else "--Hz"
             api_tag = f" · :{self.api_port}" if self.api_port > 0 else ""
             ct_tag = " [PASS]" if self.prefs.click_through else ""
-            status_text = f"{self.engine.backend.name} {hz_tag} · {lut_tag}{api_tag}{ct_tag}"
-        self.status_label.configure(text=status_text)
+            bname = getattr(self.engine.backend, "active_mode_label", self.engine.backend.name)
+            status_text = f"{bname} {hz_tag} · {lut_tag}{api_tag}{ct_tag}"
+        self._cfg(self.status_label, text=status_text)
 
         if self._timeline_nodes:
             snap = self.engine.last_snapshot
             cur_f = snap.adjusted_total_frame if snap is not None else None
             if cur_f is None:
                 nxt = self._timeline_nodes[0]
-                self.timeline_label.configure(text=f"▸ {nxt.name}", fg=nxt.color or PALETTE_CYAN)
-                self.timeline_delta_label.configure(text=f"@{nxt.frame}f", fg=TEXT_SUB)
+                self._cfg(self.timeline_label, text=f"▸ {nxt.name}", fg=nxt.color or PALETTE_CYAN)
+                self._cfg(self.timeline_delta_label, text=f"@{nxt.frame}f", fg=TEXT_SUB)
             else:
                 upcoming = [n for n in self._timeline_nodes if n.frame >= cur_f]
                 if upcoming:
                     nxt = upcoming[0]
                     rem = nxt.frame - cur_f
-                    self.timeline_label.configure(text=f"▸ {nxt.name}", fg=nxt.color or PALETTE_CYAN)
+                    self._cfg(self.timeline_label, text=f"▸ {nxt.name}", fg=nxt.color or PALETTE_CYAN)
                     delta_color = PALETTE_DANGER if rem <= 30 else (PALETTE_AMBER if rem <= 90 else TEXT_CYCLE)
-                    self.timeline_delta_label.configure(text=f"-{rem}f ({rem/30.0:.1f}s)", fg=delta_color)
+                    self._cfg(self.timeline_delta_label, text=f"-{rem}f ({rem/30.0:.1f}s)", fg=delta_color)
                 else:
-                    self.timeline_label.configure(text="▸ Timeline complete", fg=TEXT_SUB)
-                    self.timeline_delta_label.configure(text="DONE", fg=PALETTE_CYAN)
+                    self._cfg(self.timeline_label, text="▸ Timeline complete", fg=TEXT_SUB)
+                    self._cfg(self.timeline_delta_label, text="DONE", fg=PALETTE_CYAN)
 
-        self.btn_undo.configure(state="normal" if st.can_undo_reset else "disabled")
-        self.btn_lap.configure(fg=PALETTE_AMBER if st.lap_active else PALETTE_TEXT)
-        self.btn_cal.configure(
+        self._cfg(self.btn_undo, state="normal" if st.can_undo_reset else "disabled")
+        self._cfg(self.btn_lap, fg=PALETTE_AMBER if st.lap_active else PALETTE_TEXT)
+        self._cfg(
+            self.btn_cal,
             text="Done" if st.is_calibrating else "Cal",
             fg=PALETTE_CYAN if st.is_calibrating else PALETTE_TEXT,
         )
@@ -1077,7 +1093,7 @@ class TkCostRulerOverlay:
         self.render(st, tel)
         self._update_follow_mumu()
         self._topmost_counter += 1
-        if self._topmost_counter % 60 == 0 and self._hwnd:
+        if self._topmost_counter % 60 == 0 and self._hwnd and self._drag_origin is None:
             reinforce_topmost(self._hwnd)
         interval_ms = max(12, int(round(1000.0 / min(60.0, self.refresh_hz))))
         self.root.after(interval_ms, self._poll_ui)

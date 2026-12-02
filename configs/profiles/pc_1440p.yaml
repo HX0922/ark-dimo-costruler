@@ -63,8 +63,8 @@ solver:
   confirm_advance: 8
 
 capture:
-  preferred_backends: ["bitblt", "wgc"]
-  target_hz: 60.0
+  preferred_backends: ["dxgi", "bitblt", "wgc"]
+  target_hz: 90.0
   window_title_patterns:
     - "明日方舟"
     - "Arknights"

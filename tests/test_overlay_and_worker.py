@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -637,7 +638,7 @@ class TestRulerWorkerAndDocking(unittest.TestCase):
     @unittest.skipUnless(is_tkinter_available(), "Tkinter not installed")
     def test_pc_1440p_tk_overlay_target_label_follow_and_log(self) -> None:
         profile = resolve_profile("pc_1440p")
-        self.assertEqual(profile.capture.preferred_backends[0], "bitblt")
+        self.assertEqual(profile.capture.preferred_backends[0], "dxgi")
         replay = SyntheticSealReplayBackend(
             SyntheticScenario(
                 resolution=profile.native_resolution,
@@ -667,6 +668,91 @@ class TestRulerWorkerAndDocking(unittest.TestCase):
             rc = ov.run(auto_close_ms=250)
             self.assertEqual(rc, 0)
             self.assertTrue((Path(tmp) / "pc_ruler.log").is_file())
+
+    def test_worker_get_view_never_blocks_during_slow_grab_frame(self) -> None:
+        """Regression test: slow grab_frame() must run outside self._lock so HUD never freezes."""
+        profile = resolve_profile("pc_1440p")
+        entered = threading.Event()
+        release = threading.Event()
+
+        class _SlowGrabBackend(CaptureBackend):
+            name = "slow_mock"
+            platform = PlatformKind.PC
+
+            def start(self) -> None:
+                return None
+
+            def grab_frame(self):
+                entered.set()
+                release.wait(timeout=1.5)
+                return None
+
+            def stop(self) -> None:
+                release.set()
+
+        engine = RulerEngine(profile, _SlowGrabBackend(), auto_load_local_lut=False)
+        vm = OverlayViewModel(engine)
+        worker = RulerWorker(engine, vm, target_hz=60.0, auto_reconnect=True)
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(timeout=1.0))
+            t0 = time.perf_counter()
+            st, tel = worker.get_view()
+            worker.run_command(lambda v: v.adjust_timer(1))
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            self.assertIsNotNone(st)
+            self.assertTrue(tel.connected)
+            # Both get_view() and run_command() must complete instantaneously while grab_frame() is blocked!
+            self.assertLess(elapsed_ms, 50.0)
+        finally:
+            release.set()
+            worker.stop()
+
+    def test_dxgi_backend_decode_bgra_roi_sampler_and_bitblt_fallback(self) -> None:
+        from unittest.mock import patch
+        from ark_costruler.capture.pc.dxgi import DxgiCaptureBackend, _decode_bgra_row
+        from ark_costruler.capture.pc.window import PCWindowInfo
+        from ark_costruler.core.color import extract_row_rgb
+
+        # BGRA -> RGB conversion matches both pure-Python and NumPy paths
+        raw = bytes([17, 83, 252, 255, 10, 20, 30, 255])
+        self.assertEqual(_decode_bgra_row(raw, 2, np_mod=None), [(252, 83, 17), (30, 20, 10)])
+        try:
+            import numpy as np
+
+            self.assertEqual(_decode_bgra_row(raw, 2, np_mod=np), [(252, 83, 17), (30, 20, 10)])
+        except ImportError:
+            pass
+
+        # ROI frame builder serves exact Rect scanlines cleanly via extract_row_rgb
+        profile = resolve_profile("pc_1440p")
+        dxgi = DxgiCaptureBackend(rois=(profile.seal_bar_roi, profile.cost_bar_roi))
+        frame = dxgi._build_roi_frame(
+            2560,
+            1440,
+            {profile.seal_bar_roi: [(252, 83, 17)] * 5, profile.cost_bar_roi: [(255, 255, 255)] * 3},
+        )
+        self.assertEqual(extract_row_rgb(frame, profile.seal_bar_roi), [(252, 83, 17)] * 5)
+        self.assertEqual(extract_row_rgb(frame, profile.cost_bar_roi), [(255, 255, 255)] * 3)
+
+        # Fallback to BitBltCaptureBackend when DXGI DuplicateOutput fails
+        fake_win = PCWindowInfo(
+            hwnd=12345,
+            title="明日方舟",
+            pid=999,
+            client_rect=Rect(0, 0, 2560, 1440),
+            class_name="UnityWndClass",
+        )
+        with (
+            patch.object(DxgiCaptureBackend, "is_available", return_value=(True, "ok")),
+            patch.object(dxgi.locator, "find_primary", return_value=fake_win),
+            patch.object(dxgi, "_init_dxgi_for_window", side_effect=CaptureError("E_ACCESSDENIED")),
+            patch("ark_costruler.capture.pc.dxgi.BitBltCaptureBackend.start", return_value=None),
+            patch("ark_costruler.capture.pc.dxgi.BitBltCaptureBackend.stop", return_value=None),
+        ):
+            dxgi.start()
+            self.assertEqual(dxgi.active_mode_label, "bitblt")
+            dxgi.stop()
 
 
 if __name__ == "__main__":

@@ -57,6 +57,7 @@ class RulerWorker:
         self._tick_times: deque[float] = deque(maxlen=40)
         self._telemetry = WorkerTelemetry()
         self._latest_state: OverlayState = viewmodel.state
+        self._view: tuple[OverlayState, WorkerTelemetry] = (self._latest_state, self._telemetry)
         self._latest_snapshot: RulerSnapshot | None = engine.last_snapshot
         self._last_calibration_result: CalibrationResult | None = None
         self._backend_started: bool = False
@@ -66,9 +67,11 @@ class RulerWorker:
         return self._thread is not None and self._thread.is_alive()
 
     def get_view(self) -> tuple[OverlayState, WorkerTelemetry]:
-        """Thread-safely fetch the latest ``OverlayState`` and ``WorkerTelemetry``."""
-        with self._lock:
-            return self._latest_state, self._telemetry
+        """Lock-free fetch of the latest immutable ``(OverlayState, WorkerTelemetry)`` pair."""
+        return self._view
+
+    def _publish_view_locked(self) -> None:
+        self._view = (self._latest_state, self._telemetry)
 
     def consume_calibration_result(self) -> CalibrationResult | None:
         """Pop the most recent auto-completed calibration result, if any."""
@@ -113,6 +116,7 @@ class RulerWorker:
             self._latest_state = self.viewmodel.on_snapshot(updated)
         else:
             self._latest_state = self.viewmodel.state
+        self._publish_view_locked()
 
     def _compute_hz(self) -> float:
         if len(self._tick_times) < 2:
@@ -134,6 +138,7 @@ class RulerWorker:
                     capture_hz=0.0,
                     last_error=str(exc),
                 )
+                self._publish_view_locked()
             return False
 
         with self._lock:
@@ -145,6 +150,7 @@ class RulerWorker:
                 capture_hz=0.0,
                 last_error="",
             )
+            self._publish_view_locked()
         return True
 
     def _safe_stop_backend(self) -> None:
@@ -168,8 +174,13 @@ class RulerWorker:
 
             tick_start = time.perf_counter()
             try:
+                # CRITICAL: Grab the next frame OUTSIDE ``self._lock`` so slow capture calls
+                # (e.g. PrintWindow/ADB) never starve the GUI thread or command callbacks.
+                frame = self.engine.backend.grab_frame()
+                if self._stop_event.is_set():
+                    break
                 with self._lock:
-                    snap = self.engine.tick()
+                    snap = self.engine.step_frame(frame) if frame is not None else None
                     now = time.perf_counter()
                     if snap is not None:
                         self._latest_snapshot = snap
@@ -201,6 +212,7 @@ class RulerWorker:
                             calibration_samples=cal_samples,
                             last_error="",
                         )
+                        self._publish_view_locked()
                     else:
                         # Replay ended or transient capture miss
                         if not self.auto_reconnect:
@@ -213,6 +225,7 @@ class RulerWorker:
                             calibration_samples=self._telemetry.calibration_samples,
                             last_error="empty frame",
                         )
+                        self._publish_view_locked()
             except Exception as exc:
                 self._safe_stop_backend()
                 with self._lock:
@@ -222,6 +235,7 @@ class RulerWorker:
                         capture_hz=0.0,
                         last_error=str(exc),
                     )
+                    self._publish_view_locked()
                 if not self.auto_reconnect:
                     break
                 self._stop_event.wait(self.reconnect_interval_s)
@@ -240,6 +254,7 @@ class RulerWorker:
                 capture_hz=0.0,
                 last_error=self._telemetry.last_error,
             )
+            self._publish_view_locked()
 
     def start(self) -> None:
         if self.is_running:

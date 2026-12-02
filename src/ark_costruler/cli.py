@@ -224,10 +224,13 @@ def _cmd_probe_roi(args: argparse.Namespace) -> int:
             return 2
         backend = create_backend("dir_replay", directory=Path(args.replay_dir), hz=profile.capture.target_hz)
     else:
+        extra_kwargs = _emulator_backend_kwargs(args.backend, args)
+        if args.backend.lower() in ("dxgi", "auto") and profile.platform == PlatformKind.PC and not args.no_auto_scan:
+            extra_kwargs["full_frame"] = True
         backend = create_backend(
             args.backend,
             profile=profile,
-            **_emulator_backend_kwargs(args.backend, args),
+            **extra_kwargs,
         )
 
     with backend:
@@ -500,7 +503,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pc.add_argument(
         "--backend",
         default="auto",
-        help="PC capture backend: auto|bitblt|wgc|replay|dir_replay (auto prefers zero-copy bitblt, else wgc).",
+        help="PC capture backend: auto|dxgi|bitblt|wgc|replay|dir_replay (auto prefers GPU ROI dxgi, falls back to bitblt).",
     )
     p_pc.add_argument("--replay-dir", default=None, help="Image directory when --backend dir_replay.")
     p_pc.add_argument(
