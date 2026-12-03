@@ -10,7 +10,7 @@ from typing import Sequence
 
 from ark_costruler.capture.emulator.mumu import MuMuCaptureBackend
 from ark_costruler.capture.emulator.roi_probe import probe_frame_rois
-from ark_costruler.capture.pc.window import PCWindowLocator
+from ark_costruler.capture.pc.window import PCWindowLocator, get_window_monitor_resolution
 from ark_costruler.capture.registry import (
     create_backend,
     discover_all_targets,
@@ -332,9 +332,10 @@ def _auto_select_pc_profile(
     requested_profile: str | None,
     hwnd: int | None = None,
 ) -> str:
-    """Choose ``pc_1440p`` or ``pc_1080p`` from live Arknights PC client resolution when auto."""
+    """Choose ``pc_1440p`` or ``pc_1080p`` from live Arknights window or monitor resolution."""
     if requested_profile and requested_profile.lower() != "auto":
         return requested_profile
+    target_hwnd = hwnd
     try:
         windows = PCWindowLocator().find_windows()
         win = None
@@ -342,7 +343,20 @@ def _auto_select_pc_profile(
             win = next((w for w in windows if w.hwnd == hwnd), None)
         if win is None and windows:
             win = windows[0]
-        if win is not None and (win.resolution.width, win.resolution.height) == (1920, 1080):
+        if win is not None:
+            target_hwnd = win.hwnd
+            res = (win.resolution.width, win.resolution.height)
+            if res == (2560, 1440):
+                return "pc_1440p"
+            if res == (1920, 1080):
+                return "pc_1080p"
+    except Exception:
+        pass
+    try:
+        mon = get_window_monitor_resolution(target_hwnd)
+        if mon is not None and (mon.width, mon.height) == (2560, 1440):
+            return "pc_1440p"
+        if mon is not None:
             return "pc_1080p"
     except Exception:
         pass
@@ -350,6 +364,7 @@ def _auto_select_pc_profile(
 
 
 def _cmd_pc_hud(args: argparse.Namespace) -> int:
+    is_unified_auto = not args.profile or str(args.profile).lower() == "auto"
     profile_name = _auto_select_pc_profile(
         requested_profile=args.profile,
         hwnd=args.hwnd,
@@ -368,6 +383,26 @@ def _cmd_pc_hud(args: argparse.Namespace) -> int:
             backend_kwargs["hwnd"] = int(args.hwnd)
         backend = create_backend(args.backend, profile=profile, **backend_kwargs)
     engine = RulerEngine(profile=profile, backend=backend)
+
+    profile_switcher = None
+    if is_unified_auto and args.backend not in ("replay", "dir_replay"):
+        def _switch_pc_profile(frame_res: tuple[int, int]):
+            if frame_res == (2560, 1440):
+                target_name = "pc_1440p"
+            elif frame_res == (1920, 1080):
+                target_name = "pc_1080p"
+            else:
+                return None
+            if engine.profile.name == target_name:
+                return None
+            new_profile = resolve_profile(target_name)
+            sw_kwargs: dict[str, object] = {}
+            if args.hwnd is not None:
+                sw_kwargs["hwnd"] = int(args.hwnd)
+            new_backend = create_backend(args.backend, profile=new_profile, **sw_kwargs)
+            return new_profile, new_backend
+
+        profile_switcher = _switch_pc_profile
 
     api_server: CompatApiServer | None = None
     if args.api_port > 0:
@@ -390,6 +425,8 @@ def _cmd_pc_hud(args: argparse.Namespace) -> int:
             api_port=api_server.bound_port if api_server is not None else 0,
             follow_mumu=bool(args.follow_window),
             auto_reconnect=True,
+            profile_switcher=profile_switcher,
+            unified_pc=is_unified_auto,
         )
     finally:
         if api_server is not None:

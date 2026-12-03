@@ -13,7 +13,7 @@ import threading
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 try:
     import tkinter as tk
@@ -31,8 +31,10 @@ from ark_costruler.capture.emulator.window import (
     rect_intersects_any,
 )
 from ark_costruler.capture.pc.window import (
+    PC_NATIVE_RESOLUTIONS,
     PCWindowLocator,
     format_resolution_guidance,
+    format_startup_monitor_guidance,
     get_window_monitor_resolution,
 )
 from ark_costruler.compat.api_protocol import VALID_DISPLAY_MODES
@@ -157,12 +159,15 @@ class TkCostRulerOverlay:
         auto_reconnect: bool = True,
         follow_mumu: bool = False,
         root: tk.Tk | None = None,
+        profile_switcher: Callable[[tuple[int, int]], tuple[Any, Any] | None] | None = None,
+        unified_pc: bool = False,
     ) -> None:
         ensure_windows_dpi_awareness()
         self.engine = engine
         self.refresh_hz = max(10.0, float(refresh_hz))
         self.api_port = int(api_port)
         self.state_path = state_path
+        self._unified_pc: bool = bool(unified_pc)
         self.prefs = OverlayPrefs.load(state_path) if state_path is not None else OverlayPrefs()
         if follow_mumu:
             self.prefs.follow_mumu = True
@@ -175,6 +180,7 @@ class TkCostRulerOverlay:
             self.vm,
             target_hz=self.refresh_hz,
             auto_reconnect=auto_reconnect,
+            profile_switcher=profile_switcher,
         )
 
         self.root = root or tk.Tk()
@@ -1041,24 +1047,40 @@ class TkCostRulerOverlay:
         self._cfg(self.outer, bg=border_bg)
         self._cfg(self.root, bg=border_bg)
 
+        status_fg = TEXT_SUB
         if self._toast_until_ticks > 0:
             self._toast_until_ticks -= 1
             status_text = self._toast_text
         elif not tel.connected:
-            default_wait = (
-                "Waiting for Arknights PC..."
-                if self.engine.profile.platform == PlatformKind.PC
-                else "Waiting for MuMu 12..."
-            )
-            err_short = (tel.last_error or default_wait)[:38]
-            status_text = err_short
+            if self.engine.profile.platform == PlatformKind.PC:
+                if self._cached_monitor_res is None or self._monitor_res_ticks % 120 == 0:
+                    self._cached_monitor_res = get_window_monitor_resolution(None)
+                self._monitor_res_ticks += 1
+                status_text = format_startup_monitor_guidance(self._cached_monitor_res)
+                status_fg = PALETTE_AMBER
+            else:
+                default_wait = "Waiting for MuMu 12..."
+                status_text = (tel.last_error or default_wait)[:38]
         elif st.is_calibrating:
             status_text = f"CAL {tel.calibration_cycles}/2 ({tel.calibration_samples} pts)"
         else:
             snap_now = self.engine.last_snapshot
-            if snap_now is not None and snap_now.reading.note == "non_native_resolution":
+            is_pc = self.engine.profile.platform == PlatformKind.PC
+            native_tuple = (
+                self.engine.profile.native_resolution.width,
+                self.engine.profile.native_resolution.height,
+            )
+            non_native_now = False
+            if snap_now is not None:
+                if snap_now.reading.note == "non_native_resolution":
+                    non_native_now = True
+                elif is_pc and snap_now.frame_resolution != native_tuple:
+                    if not (self._unified_pc and snap_now.frame_resolution in PC_NATIVE_RESOLUTIONS):
+                        non_native_now = True
+
+            if snap_now is not None and non_native_now:
                 self._seal_missing_ticks = 0
-                if self.engine.profile.platform == PlatformKind.PC:
+                if is_pc:
                     if self._cached_monitor_res is None or self._monitor_res_ticks % 120 == 0:
                         win_obj = getattr(self.engine.backend, "_window", None)
                         target_hwnd = getattr(win_obj, "hwnd", None) or getattr(self.engine.backend, "hwnd", None)
@@ -1068,32 +1090,36 @@ class TkCostRulerOverlay:
                         snap_now.frame_resolution,
                         self.engine.profile.native_resolution,
                         self._cached_monitor_res,
+                        unified_pc=self._unified_pc,
                     )
+                    status_fg = PALETTE_AMBER
                 else:
                     fw, fh = snap_now.frame_resolution
-                    nw = self.engine.profile.native_resolution.width
-                    nh = self.engine.profile.native_resolution.height
+                    nw, nh = native_tuple
                     status_text = f"{fw}x{fh}≠{nw}x{nh} (需原生分辨率)"
+                    status_fg = PALETTE_AMBER
             elif (
                 snap_now is not None
                 and snap_now.reading.note == "seal_not_seen_yet"
-                and self.engine.profile.platform == PlatformKind.PC
+                and is_pc
                 and self.engine.profile.alt_ui_scale is not None
             ):
                 self._seal_missing_ticks += 1
                 if self._seal_missing_ticks >= 45:
-                    status_text = "未见印章条 (请设UI缩放90%或100%)"
+                    status_text = "未见印章条 · 请调UI缩放至90%或100%"
+                    status_fg = PALETTE_AMBER
                 else:
-                    lut_tag = "LUT:cal" if st.calibrated_lut else "LUT:nom"
+                    res_tag = f" · {self.engine.profile.native_resolution.height}p" if self._unified_pc else ""
                     ui_tag = f" · UI{int(round(self.engine.clock.active_ui_scaler * 100))}"
                     hz_tag = f"{tel.capture_hz:.0f}Hz" if tel.capture_hz > 0.5 else "--Hz"
                     api_tag = f" · :{self.api_port}" if self.api_port > 0 else ""
                     ct_tag = " [PASS]" if self.prefs.click_through else ""
                     bname = getattr(self.engine.backend, "active_mode_label", self.engine.backend.name)
-                    status_text = f"{bname} {hz_tag} · {lut_tag}{ui_tag}{api_tag}{ct_tag}"
+                    status_text = f"{bname} {hz_tag}{res_tag}{ui_tag}{api_tag}{ct_tag}"
             else:
                 self._seal_missing_ticks = 0
                 lut_tag = "LUT:cal" if st.calibrated_lut else "LUT:nom"
+                res_tag = f" · {self.engine.profile.native_resolution.height}p" if self._unified_pc else ""
                 ui_tag = (
                     f" · UI{int(round(self.engine.clock.active_ui_scaler * 100))}"
                     if self.engine.profile.alt_ui_scale is not None
@@ -1103,8 +1129,11 @@ class TkCostRulerOverlay:
                 api_tag = f" · :{self.api_port}" if self.api_port > 0 else ""
                 ct_tag = " [PASS]" if self.prefs.click_through else ""
                 bname = getattr(self.engine.backend, "active_mode_label", self.engine.backend.name)
-                status_text = f"{bname} {hz_tag} · {lut_tag}{ui_tag}{api_tag}{ct_tag}"
-        self._cfg(self.status_label, text=status_text)
+                if self._unified_pc:
+                    status_text = f"{bname} {hz_tag}{res_tag}{ui_tag}{api_tag}{ct_tag}"
+                else:
+                    status_text = f"{bname} {hz_tag} · {lut_tag}{ui_tag}{api_tag}{ct_tag}"
+        self._cfg(self.status_label, text=status_text, fg=status_fg)
 
         if self._timeline_nodes:
             snap = self.engine.last_snapshot
@@ -1220,6 +1249,8 @@ def launch_tk_overlay(
     auto_reconnect: bool = True,
     follow_mumu: bool = False,
     auto_close_ms: int | None = None,
+    profile_switcher: Callable[[tuple[int, int]], tuple[Any, Any] | None] | None = None,
+    unified_pc: bool = False,
 ) -> int:
     """Launch the zero-dependency tkinter floating overlay driving ``engine``."""
     overlay = TkCostRulerOverlay(
@@ -1229,5 +1260,7 @@ def launch_tk_overlay(
         state_path=state_path,
         auto_reconnect=auto_reconnect,
         follow_mumu=follow_mumu,
+        profile_switcher=profile_switcher,
+        unified_pc=unified_pc,
     )
     return overlay.run(auto_close_ms=auto_close_ms)

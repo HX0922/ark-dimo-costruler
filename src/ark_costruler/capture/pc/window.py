@@ -159,14 +159,44 @@ def get_window_monitor_resolution(hwnd: int | None = None) -> Resolution | None:
         return None
 
 
+PC_NATIVE_RESOLUTIONS: tuple[tuple[int, int], ...] = ((2560, 1440), (1920, 1080))
+
+
+def format_startup_monitor_guidance(monitor_res: Resolution | None) -> str:
+    """Return startup/waiting guidance based on detected monitor resolution."""
+    if monitor_res is None or monitor_res.height <= 0:
+        return "等待明日方舟..."
+    mw, mh = monitor_res.width, monitor_res.height
+    if (mw, mh) in PC_NATIVE_RESOLUTIONS:
+        return "等待明日方舟 · 请设无边框全屏"
+    is_16_9 = abs((mw / mh) - (16.0 / 9.0)) < 0.02
+    if not is_16_9:
+        return "等待明日方舟 · 异形屏请设1920x1080窗口"
+    return "等待明日方舟 · 请设1920x1080窗口"
+
+
 def format_resolution_guidance(
     frame_res: tuple[int, int],
     native_res: Resolution,
     monitor_res: Resolution | None,
+    *,
+    unified_pc: bool = False,
 ) -> str:
-    """Return user-facing guidance when captured game size != profile native resolution."""
+    """Return user-facing guidance when captured game size != supported native resolution."""
     fw, fh = frame_res
     nw, nh = native_res.width, native_res.height
+
+    if unified_pc:
+        if monitor_res is None or monitor_res.height <= 0:
+            return f"{fw}x{fh} 请设无边框全屏或1920x1080窗口"
+        mw, mh = monitor_res.width, monitor_res.height
+        if (mw, mh) in PC_NATIVE_RESOLUTIONS:
+            return f"{fw}x{fh} 请设无边框全屏"
+        is_16_9 = abs((mw / mh) - (16.0 / 9.0)) < 0.02
+        if not is_16_9:
+            return f"{fw}x{fh} 异形屏，请设1920x1080窗口"
+        return f"{fw}x{fh} 请设1920x1080窗口"
+
     if monitor_res is None or monitor_res.height <= 0:
         return f"{fw}x{fh}≠{nw}x{nh} (请设无边框全屏或{nw}x{nh}窗口)"
 

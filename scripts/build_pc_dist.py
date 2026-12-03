@@ -21,8 +21,8 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-APP_NAME = "ark-dimo-costruler-pc-1440p"
-DEFAULT_PROFILE = "pc_1440p"
+APP_NAME = "ark-dimo-costruler-pc"
+DEFAULT_PROFILE = "auto"
 ENTRY_SCRIPT = ROOT / "scripts" / "launch_pc_ruler.py"
 PROFILES_DIR = ROOT / "configs" / "profiles"
 LUT_DIR = ROOT / "configs" / "lut"
@@ -97,9 +97,14 @@ def build(
     clean: bool = True,
 ) -> Path:
     sep = ";" if os.name == "nt" else ":"
-    slug = profile.replace("_", "-")
-    resolved_name = app_name or f"ark-dimo-costruler-{slug}"
-    build_dir = BUILD_ROOT / profile
+    if app_name:
+        resolved_name = app_name
+    elif profile == "auto":
+        resolved_name = APP_NAME
+    else:
+        slug = profile.replace("_", "-")
+        resolved_name = f"ark-dimo-costruler-{slug}"
+    build_dir = BUILD_ROOT / ("pc" if profile == "auto" else profile)
     DIST_DIR.mkdir(parents=True, exist_ok=True)
     build_dir.mkdir(parents=True, exist_ok=True)
     entry_script = _write_profile_entry(build_dir, profile)
@@ -132,7 +137,7 @@ def build(
         cmd.append("--clean")
 
     if sys.platform == "darwin":
-        bundle_suffix = profile.replace("_", "")
+        bundle_suffix = "pc" if profile == "auto" else profile.replace("_", "")
         cmd.extend(
             [
                 "--onedir",
@@ -173,8 +178,8 @@ def main() -> int:
     parser.add_argument(
         "--profile",
         default=DEFAULT_PROFILE,
-        choices=("pc_1440p", "pc_1080p"),
-        help=f"Target PC profile to lock into this binary (default: {DEFAULT_PROFILE}).",
+        choices=("auto", "pc_1440p", "pc_1080p"),
+        help=f"Target PC profile ('auto' builds unified 1080p/1440p binary; default: {DEFAULT_PROFILE}).",
     )
     parser.add_argument("--name", default=None, help="Override output executable/bundle base name.")
     parser.add_argument("--console", action="store_true", help="Attach console window (Windows diagnostics).")

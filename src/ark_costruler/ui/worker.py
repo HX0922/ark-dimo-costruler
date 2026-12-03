@@ -6,7 +6,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
-from typing import Callable, TypeVar
+from typing import Any, Callable, TypeVar
 
 from ark_costruler.core.calibration import CalibrationResult
 from ark_costruler.core.engine import RulerEngine, RulerSnapshot
@@ -43,12 +43,14 @@ class RulerWorker:
         target_hz: float = 60.0,
         reconnect_interval_s: float = 1.5,
         auto_reconnect: bool = True,
+        profile_switcher: Callable[[tuple[int, int]], tuple[Any, Any] | None] | None = None,
     ) -> None:
         self.engine = engine
         self.viewmodel = viewmodel
         self.target_hz = max(1.0, float(target_hz))
         self.reconnect_interval_s = max(0.2, float(reconnect_interval_s))
         self.auto_reconnect = bool(auto_reconnect)
+        self._profile_switcher = profile_switcher
 
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
@@ -179,6 +181,23 @@ class RulerWorker:
                 frame = self.engine.backend.grab_frame()
                 if self._stop_event.is_set():
                     break
+                if frame is not None and self._profile_switcher is not None:
+                    cur_nat = self.engine.profile.native_resolution
+                    frame_res = (frame.width, frame.height)
+                    if frame_res != (cur_nat.width, cur_nat.height):
+                        switched = self._profile_switcher(frame_res)
+                        if switched is not None:
+                            new_profile, new_backend = switched
+                            self._safe_stop_backend()
+                            with self._lock:
+                                self.engine.switch_profile(new_profile, new_backend)
+                                self.target_hz = max(1.0, float(new_profile.capture.target_hz))
+                                period_s = 1.0 / self.target_hz
+                                self._latest_snapshot = None
+                                self._tick_times.clear()
+                                self._latest_state = self.viewmodel.state
+                                self._publish_view_locked()
+                            continue
                 with self._lock:
                     snap = self.engine.step_frame(frame) if frame is not None else None
                     now = time.perf_counter()

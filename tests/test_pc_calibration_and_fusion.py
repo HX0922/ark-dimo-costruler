@@ -11,8 +11,12 @@ from unittest.mock import patch
 
 from ark_costruler.capture.base import CaptureError
 from ark_costruler.capture.pc.bitblt import BitBltCaptureBackend
-from ark_costruler.capture.pc.window import PCWindowInfo, format_resolution_guidance
-from ark_costruler.capture.replay import SyntheticSealReplayBackend
+from ark_costruler.capture.pc.window import (
+    PCWindowInfo,
+    format_resolution_guidance,
+    format_startup_monitor_guidance,
+)
+from ark_costruler.capture.replay import SyntheticScenario, SyntheticSealReplayBackend
 from ark_costruler.cli import _auto_select_pc_profile, build_parser, main as cli_main
 from ark_costruler.config import resolve_profile
 from ark_costruler.core.clock import OrangeClock
@@ -594,6 +598,78 @@ class TestPc1080pEmpiricalCalibration(unittest.TestCase):
             r_exit = clock.tick(_make_frame(t, 0, 0, battle_hud=False))
         self.assertFalse(r_exit.in_battle)
         self.assertEqual(r_exit.note, "out_of_battle")
+
+    def test_unified_pc_guidance_auto_profile_and_runtime_hot_switch(self) -> None:
+        """Verify unified PC startup guidance, auto-profile monitor fallback, and worker hot-switch."""
+        from ark_costruler.ui.viewmodel import OverlayViewModel
+        from ark_costruler.ui.worker import RulerWorker
+
+        res_1080 = Resolution(1920, 1080)
+        res_1440 = Resolution(2560, 1440)
+
+        # Startup guidance: 2560x1440 & 1920x1080 -> borderless fullscreen; ultrawide/4K/other -> 1920x1080 window
+        self.assertIn("无边框全屏", format_startup_monitor_guidance(Resolution(2560, 1440)))
+        self.assertIn("无边框全屏", format_startup_monitor_guidance(Resolution(1920, 1080)))
+        uw_wait = format_startup_monitor_guidance(Resolution(3440, 1440))
+        self.assertIn("异形屏", uw_wait)
+        self.assertIn("1920x1080窗口", uw_wait)
+        k4_wait = format_startup_monitor_guidance(Resolution(3840, 2160))
+        self.assertNotIn("异形屏", k4_wait)
+        self.assertIn("1920x1080窗口", k4_wait)
+
+        # Unified PC non-native guidance
+        self.assertEqual(
+            format_resolution_guidance((1600, 900), res_1080, Resolution(1920, 1080), unified_pc=True),
+            "1600x900 请设无边框全屏",
+        )
+        self.assertEqual(
+            format_resolution_guidance((1600, 900), res_1440, Resolution(2560, 1440), unified_pc=True),
+            "1600x900 请设无边框全屏",
+        )
+        self.assertEqual(
+            format_resolution_guidance((3440, 1440), res_1080, Resolution(3440, 1440), unified_pc=True),
+            "3440x1440 异形屏，请设1920x1080窗口",
+        )
+        self.assertEqual(
+            format_resolution_guidance((3840, 2160), res_1080, Resolution(3840, 2160), unified_pc=True),
+            "3840x2160 请设1920x1080窗口",
+        )
+
+        # Monitor fallback when Arknights window isn't open yet
+        with patch("ark_costruler.cli.PCWindowLocator.find_windows", return_value=[]):
+            with patch("ark_costruler.cli.get_window_monitor_resolution", return_value=Resolution(2560, 1440)):
+                self.assertEqual(_auto_select_pc_profile(requested_profile="auto"), "pc_1440p")
+            with patch("ark_costruler.cli.get_window_monitor_resolution", return_value=Resolution(3440, 1440)):
+                self.assertEqual(_auto_select_pc_profile(requested_profile="auto"), "pc_1080p")
+
+        # Runtime hot-switch: start on pc_1080p, receive a 2560x1440 frame -> switches to pc_1440p cleanly
+        p1080 = resolve_profile("pc_1080p")
+        p1440 = resolve_profile("pc_1440p")
+        sc_1440 = SyntheticScenario(resolution=Resolution(2560, 1440), total_ticks=10)
+        b_1440 = SyntheticSealReplayBackend(scenario=sc_1440)
+        b_after = SyntheticSealReplayBackend(scenario=sc_1440)
+        engine = RulerEngine(p1080, b_1440, auto_load_local_lut=True)
+        vm = OverlayViewModel(engine)
+        switched_calls: list[tuple[int, int]] = []
+
+        def _switcher(frame_res: tuple[int, int]):
+            switched_calls.append(frame_res)
+            if frame_res == (2560, 1440) and engine.profile.name != "pc_1440p":
+                return p1440, b_after
+            return None
+
+        import time
+
+        worker = RulerWorker(engine, vm, target_hz=60.0, auto_reconnect=False, profile_switcher=_switcher)
+        worker.start()
+        deadline = time.perf_counter() + 1.5
+        while engine.profile.name != "pc_1440p" and time.perf_counter() < deadline:
+            time.sleep(0.01)
+        worker.stop()
+        self.assertIn((2560, 1440), switched_calls)
+        self.assertEqual(engine.profile.name, "pc_1440p")
+        self.assertTrue(engine.clock.lut.calibrated)
+        self.assertEqual(engine.clock.lut.full_px, 1000)
 
 
 if __name__ == "__main__":

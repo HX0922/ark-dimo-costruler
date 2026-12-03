@@ -1,8 +1,8 @@
-"""One-click launcher for the Official PC Client floating seal-bar cost ruler HUD.
+"""One-click launcher for the unified Official PC Client floating seal-bar cost ruler HUD.
 
-Defaults to the 2560x1440 PC profile (``pc_1440p``) and supports both source execution
-(``python scripts/launch_pc_ruler.py``) and PyInstaller frozen executables
-(``ark-dimo-costruler-pc.exe`` / ``.app``).
+Defaults to ``auto`` profile (auto-detecting 2560x1440 / 1920x1080 + 90%/100% UI scale)
+and supports both source execution (``python scripts/launch_pc_ruler.py``) and PyInstaller
+frozen executables (``ark-dimo-costruler-pc.exe`` / ``.app``).
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ def _build_argv(raw_args: list[str], *, default_profile: str | None = None) -> l
     has_profile = any(a == "--profile" or a.startswith("--profile=") for a in raw_args)
     profile_args = ["--profile", default_profile] if (default_profile and not has_profile) else []
     if sys.platform == "darwin" and "--backend" not in raw_args:
-        mac_profile = default_profile or "pc_1440p"
+        mac_profile = "pc_1440p" if default_profile in (None, "auto") else default_profile
         return [
             "pc-hud",
             *([] if has_profile else ["--profile", mac_profile]),

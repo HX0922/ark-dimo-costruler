@@ -36,17 +36,17 @@ class RulerSnapshot:
 class RulerEngine:
     """Coordinates capture backend, OrangeClock, timer offsets/lap, and self-calibration."""
 
-    def __init__(
-        self,
-        profile: ProfileConfig,
-        backend: CaptureBackend,
-        *,
-        clock: OrangeClock | None = None,
-        auto_load_local_lut: bool = True,
-        display_mode: str = "0_to_n-1",
-    ) -> None:
-        self.profile = profile
-        self.backend = backend
+    @staticmethod
+    def _load_profile_luts(profile: ProfileConfig) -> tuple[SealBarLUT | None, SealBarLUT | None]:
+        import sys
+
+        search_roots: list[Path] = []
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            search_roots.append(Path(meipass))
+        if getattr(sys, "frozen", False):
+            search_roots.append(Path(sys.executable).resolve().parent)
+        search_roots.append(Path(__file__).resolve().parents[3])
 
         def _load_first_lut(paths: tuple[str | None, ...]) -> SealBarLUT | None:
             for raw_path in paths:
@@ -61,24 +61,31 @@ class RulerEngine:
                         return SealBarLUT.load(alt)
             return None
 
+        loaded_lut = _load_first_lut((profile.lut.local_lut_path, profile.lut.builtin_lut_path))
+        loaded_alt_lut: SealBarLUT | None = None
+        if profile.alt_ui_scale is not None:
+            loaded_alt_lut = _load_first_lut(
+                (profile.alt_ui_scale.local_lut_path, profile.alt_ui_scale.builtin_lut_path)
+            )
+        return loaded_lut, loaded_alt_lut
+
+    def __init__(
+        self,
+        profile: ProfileConfig,
+        backend: CaptureBackend,
+        *,
+        clock: OrangeClock | None = None,
+        auto_load_local_lut: bool = True,
+        display_mode: str = "0_to_n-1",
+    ) -> None:
+        self.profile = profile
+        self.backend = backend
+        self._auto_load_local_lut = bool(auto_load_local_lut)
+
         loaded_lut: SealBarLUT | None = None
         loaded_alt_lut: SealBarLUT | None = None
-        if auto_load_local_lut:
-            import sys
-
-            search_roots: list[Path] = []
-            meipass = getattr(sys, "_MEIPASS", None)
-            if meipass:
-                search_roots.append(Path(meipass))
-            if getattr(sys, "frozen", False):
-                search_roots.append(Path(sys.executable).resolve().parent)
-            search_roots.append(Path(__file__).resolve().parents[3])
-
-            loaded_lut = _load_first_lut((profile.lut.local_lut_path, profile.lut.builtin_lut_path))
-            if profile.alt_ui_scale is not None:
-                loaded_alt_lut = _load_first_lut(
-                    (profile.alt_ui_scale.local_lut_path, profile.alt_ui_scale.builtin_lut_path)
-                )
+        if self._auto_load_local_lut:
+            loaded_lut, loaded_alt_lut = self._load_profile_luts(profile)
 
         self.clock = clock or OrangeClock(profile, lut=loaded_lut, alt_lut=loaded_alt_lut)
         self._display_mode: str = display_mode
@@ -91,6 +98,26 @@ class RulerEngine:
         self._calibrator: SelfCalibrator | None = None
         self._last_snapshot: RulerSnapshot | None = None
         self._recent_trace: deque[dict[str, Any]] = deque(maxlen=4000)
+
+    def switch_profile(
+        self,
+        new_profile: ProfileConfig,
+        new_backend: CaptureBackend,
+    ) -> None:
+        """Hot-switch active profile, backend, and OrangeClock in place (preserving listeners/API)."""
+        loaded_lut: SealBarLUT | None = None
+        loaded_alt_lut: SealBarLUT | None = None
+        if self._auto_load_local_lut:
+            loaded_lut, loaded_alt_lut = self._load_profile_luts(new_profile)
+        self.profile = new_profile
+        self.backend = new_backend
+        self.clock = OrangeClock(new_profile, lut=loaded_lut, alt_lut=loaded_alt_lut)
+        self._timer_offset = 0
+        self._undo_timer_offset = None
+        self._relative_origin = None
+        self._calibrator = None
+        self._last_snapshot = None
+        self._recent_trace.clear()
 
     def get_trace(self, *, changes_only: bool = False, limit: int = 2000) -> list[dict[str, Any]]:
         """Return recent tick telemetry records for offline/live calibration diagnostics."""

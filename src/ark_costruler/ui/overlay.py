@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sys
-from typing import Any
+from typing import Any, Callable
 
 from ark_costruler.compat.api_protocol import VALID_DISPLAY_MODES
 from ark_costruler.core.engine import RulerEngine
@@ -32,6 +32,8 @@ def launch_overlay(
     api_port: int = 0,
     follow_mumu: bool = False,
     auto_reconnect: bool = True,
+    profile_switcher: Callable[[tuple[int, int]], tuple[Any, Any] | None] | None = None,
+    unified_pc: bool = False,
 ) -> int:
     """Launch the always-on-top floating HUD overlay driving ``engine``.
 
@@ -50,6 +52,8 @@ def launch_overlay(
                 api_port=api_port,
                 follow_mumu=follow_mumu,
                 auto_reconnect=auto_reconnect,
+                profile_switcher=profile_switcher,
+                unified_pc=unified_pc,
             )
         if choice == "tk":
             raise RuntimeError("Tkinter is not available in this Python installation.")
