@@ -79,6 +79,9 @@ capture:
   ui_scaler: 0.9              # Official PC client default ~90% HUD scale vs mobile/emulator
 
 # Alternate 100% UI scale layout (when player drags PC in-game UI scale slider to 100% / right end)
+# Empirically calibrated on live Arknights.exe (2560x1440, ui_scaler=1.0):
+# - 0/60 falling pixel error, 0.09f drift across 1146f (Cycle 0 + Cycle 1)
+# - Exact 4/3 scaling of 1080p UI100 (bar_width = 832*4/3 = 1109.333333, bar_offset = 1.5*4/3 = 2.0)
 alt_ui_scale:
   ui_scaler: 1.0
   seal_bar_roi:
@@ -91,9 +94,9 @@ alt_ui_scale:
     y: 1081
     width: 241
     height: 9
-  native_full_px: 1110
+  native_full_px: 1109
   nominal_bar_width: 1109.333333
-  nominal_bar_offset: 1.5
+  nominal_bar_offset: 2.0
   builtin_lut_path: "configs/lut/pc_1440p_ui100.json"
   local_lut_path: "data/local_luts/pc_1440p_ui100.json"
   armed_threshold_px: 930

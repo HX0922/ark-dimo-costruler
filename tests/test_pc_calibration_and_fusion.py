@@ -511,6 +511,90 @@ class TestPc1080pEmpiricalCalibration(unittest.TestCase):
         self.assertTrue(c1440.cursor_subpixel.enabled)
         self.assertEqual(c1440.costbar.cost_bar_roi, p1440.cost_bar_roi)
 
+    def test_pc_1440p_ui100_calibrated_lut_and_trough_out_of_battle_debounce(self) -> None:
+        """Verify calibrated pc_1440p 100% LUT autoloads and trough 1-tick battle flash never resets."""
+        profile = resolve_profile("pc_1440p")
+        assert profile.alt_ui_scale is not None
+        alt = profile.alt_ui_scale
+        self.assertEqual(alt.native_full_px, 1109)
+        self.assertAlmostEqual(alt.nominal_bar_offset, 2.0, places=4)
+
+        engine = RulerEngine(profile, SyntheticSealReplayBackend(), auto_load_local_lut=True)
+        clock = engine.clock
+        assert clock._alt_lut is not None
+        self.assertTrue(clock._alt_lut.calibrated)
+        self.assertEqual(clock._alt_lut.full_px, 1109)
+        self.assertEqual(clock._alt_lut.lookup(526, Direction.RISING), 541)
+        self.assertEqual(clock._alt_lut.lookup(1108, Direction.RISING), 1139)
+        self.assertEqual(clock._alt_lut.lookup(1109, Direction.RISING), 1140)
+        self.assertEqual(clock._alt_lut.lookup(1091, Direction.FALLING), 1141)
+        self.assertEqual(clock._alt_lut.lookup(18, Direction.FALLING), 1199)
+
+        orange = (252, 83, 17)
+        dark = (10, 10, 12)
+        white = (255, 255, 255)
+
+        def _make_frame(t_s: float, raw_right: int, cb_white: int, *, battle_hud: bool = True) -> Frame:
+            def _sampler(roi: Rect):
+                if roi == alt.seal_bar_roi:
+                    return [orange] * raw_right + [dark] * (roi.width - raw_right)
+                if roi == alt.cost_bar_roi:
+                    return [white] * cb_white + [dark] * (roi.width - cb_white)
+                if roi == profile.battle_indicator_roi:
+                    return ([orange] * 48 + [dark] * (roi.width - 48)) if battle_hud else [dark] * roi.width
+                return [dark] * roi.width
+
+            return Frame(
+                width=2560,
+                height=1440,
+                timestamp_s=t_s,
+                pixel_format="callable",
+                row_sampler=_sampler,
+            )
+
+        # Auto-switch to UI100 on 2 ticks near peak, then walk into falling -> trough -> Cycle 1
+        t = 0.0
+        dt = 1.0 / 60.0
+        clock.tick(_make_frame(t, 1106, 235))
+        t += dt
+        r_lock = clock.tick(_make_frame(t, 1107, 239))
+        self.assertAlmostEqual(clock.active_ui_scaler, 1.0, places=4)
+        self.assertEqual(r_lock.oc, 1140)
+
+        # Walk falling ramp down to oc=1199 (raw_right=16)
+        for oc in range(1141, 1200):
+            t += dt
+            rr = max(0, round((832.0 * 4.0 / 3.0) * (1200 - oc) / 60.0 - 2.0))
+            clock.tick(_make_frame(t, rr, (oc - 1140) * 2))
+
+        # Empty trough: oc=0 (battle_hud=True), then 2-tick transient flash (battle_hud=False)
+        t += dt
+        r_zero = clock.tick(_make_frame(t, 0, 120, battle_hud=True))
+        self.assertEqual(r_zero.cycle, 1)
+        self.assertEqual(r_zero.oc, 0)
+
+        for _ in range(2):
+            t += dt
+            r_flash = clock.tick(_make_frame(t, 0, 122, battle_hud=False))
+            # Must NOT reset battle during transient <300ms flash!
+            self.assertTrue(r_flash.in_battle)
+            self.assertIsNotNone(r_flash.total_frame)
+
+        # Next tick: raw_right=1 (raw=3 -> oc=3) must seamlessly continue Cycle 1 (NOT re-lock!)
+        t += dt
+        r_c1 = clock.tick(_make_frame(t, 1, 124, battle_hud=True))
+        self.assertEqual(r_c1.cycle, 1)
+        self.assertEqual(r_c1.oc, 3)
+        self.assertNotIn("initial_lock", r_c1.note)
+
+        # Genuine exit out of battle (> 0.30s dark) must reset cleanly to IDLE
+        r_exit = r_c1
+        for _ in range(20):
+            t += dt
+            r_exit = clock.tick(_make_frame(t, 0, 0, battle_hud=False))
+        self.assertFalse(r_exit.in_battle)
+        self.assertEqual(r_exit.note, "out_of_battle")
+
 
 if __name__ == "__main__":
     unittest.main()

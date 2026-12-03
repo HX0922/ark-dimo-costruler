@@ -108,6 +108,8 @@ class OrangeClock:
         self._secondary_assist_frames: int = 0
         self._plateau_assist_frames: int = 0
         self._flaky: bool = False
+        self._out_of_battle_ticks: int = 0
+        self._out_of_battle_s: float = 0.0
 
     def reset_battle(self) -> None:
         """Reset per-battle timing state while keeping the active LUT."""
@@ -124,6 +126,8 @@ class OrangeClock:
         self._plateau_assist_frames = 0
         self._flaky = False
         self._alt_switch_hits = 0
+        self._out_of_battle_ticks = 0
+        self._out_of_battle_s = 0.0
 
     @property
     def active_ui_scaler(self) -> float:
@@ -233,17 +237,34 @@ class OrangeClock:
             seal_row=seal_row,
         )
 
-        # Automatically reset state when leaving battle
+        # Automatically reset state when leaving battle.
+        # For live pixel-heuristic detection (no explicit metadata["in_battle"]), debounce
+        # transient out_of_battle flickers (e.g. a 1-frame VFX flash over battle_indicator_roi
+        # coinciding with the 3-frame empty trough at oc=0..2) so they never wipe the battle clock.
         if not state.in_battle:
-            if self._was_in_battle:
-                self.reset_battle()
-            return ClockReading(
-                total_frame=None,
-                source=ClockSource.IDLE,
-                in_battle=False,
-                is_paused=state.is_paused,
-                note="out_of_battle",
-            )
+            explicit_out = "in_battle" in frame.metadata
+            if self._was_in_battle and not explicit_out:
+                self._out_of_battle_ticks += 1
+                self._out_of_battle_s += dt_s
+                if self._out_of_battle_s < 0.30 and self._out_of_battle_ticks < 12:
+                    state_in_battle = True
+                else:
+                    state_in_battle = False
+            else:
+                state_in_battle = False
+            if not state_in_battle:
+                if self._was_in_battle:
+                    self.reset_battle()
+                return ClockReading(
+                    total_frame=None,
+                    source=ClockSource.IDLE,
+                    in_battle=False,
+                    is_paused=state.is_paused,
+                    note="out_of_battle",
+                )
+        else:
+            self._out_of_battle_ticks = 0
+            self._out_of_battle_s = 0.0
 
         self._was_in_battle = True
 
