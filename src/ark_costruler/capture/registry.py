@@ -11,6 +11,7 @@ from ark_costruler.capture.emulator import (
     MaaAdbCaptureBackend,
     MuMuCaptureBackend,
 )
+from ark_costruler.capture.macos import ScreenCaptureKitBackend
 from ark_costruler.capture.pc import BitBltCaptureBackend, DxgiCaptureBackend, WgcCaptureBackend
 from ark_costruler.capture.replay import DirectoryReplayBackend, SyntheticSealReplayBackend
 from ark_costruler.config import ProfileConfig
@@ -21,6 +22,7 @@ BACKEND_CLASSES: dict[str, type[CaptureBackend]] = {
     "maa": MaaAdbCaptureBackend,
     "ldplayer": LDPlayerCaptureBackend,
     "adb": AdbCaptureBackend,
+    "sck": ScreenCaptureKitBackend,
     "dxgi": DxgiCaptureBackend,
     "wgc": WgcCaptureBackend,
     "bitblt": BitBltCaptureBackend,
@@ -93,5 +95,12 @@ def create_backend(
     elif key == "bitblt" and profile is not None:
         kwargs.setdefault("title_patterns", profile.capture.window_title_patterns)
         kwargs.setdefault("process_names", profile.capture.process_names)
+    elif key == "sck" and profile is not None:
+        kwargs.setdefault("target_fps", max(1, min(120, int(round(profile.capture.target_hz)))))
+        if profile.capture.window_title_patterns:
+            merged_titles = tuple(
+                dict.fromkeys((*profile.capture.window_title_patterns, "MuMu", "PlayCover"))
+            )
+            kwargs.setdefault("title_patterns", merged_titles)
 
     return cls(**kwargs)

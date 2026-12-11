@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -55,10 +56,30 @@ EXCLUDED_MODULES: tuple[str, ...] = (
 )
 
 
+def _patch_macos_info_plist(app_path: Path) -> None:
+    """Add ScreenCaptureKit usage description to macOS ``.app`` Info.plist."""
+    plist_path = app_path / "Contents" / "Info.plist"
+    if not plist_path.is_file():
+        return
+    try:
+        with plist_path.open("rb") as f:
+            info = plistlib.load(f)
+        info.setdefault(
+            "NSScreenCaptureUsageDescription",
+            "需要录屏权限以通过 ScreenCaptureKit 捕获《明日方舟》游戏窗口的印章与费用进度条。",
+        )
+        info.setdefault("LSMinimumSystemVersion", "12.3")
+        with plist_path.open("wb") as f:
+            plistlib.dump(info, f)
+    except Exception as exc:
+        print(f"Warning: could not patch Info.plist ({exc})")
+
+
 def _archive_macos_app(app_path: Path, zip_path: Path) -> None:
     """Package a macOS ``.app`` bundle preserving symlinks & executable permissions."""
     if zip_path.exists():
         zip_path.unlink()
+    _patch_macos_info_plist(app_path)
     if shutil.which("codesign"):
         subprocess.run(
             ["codesign", "--force", "--deep", "--sign", "-", str(app_path)],
@@ -132,12 +153,20 @@ def build(
         cmd.append("--clean")
 
     if sys.platform == "darwin":
+        scripts_dir = str(ROOT / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        from build_macos_sck import build_sck_dylib
+
+        sck_dylib = build_sck_dylib(output_path=BUILD_ROOT / "macos" / "libark_sck.dylib")
         # macOS standard distributable .app bundle
         bundle_suffix = profile.replace("_", "")
         cmd.extend(
             [
                 "--onedir",
                 "--windowed",
+                "--add-binary",
+                f"{sck_dylib}{sep}native/macos",
                 "--osx-bundle-identifier",
                 f"com.arkdimo.costruler.{bundle_suffix}",
             ]

@@ -27,12 +27,19 @@ def _build_argv(raw_args: list[str], *, default_profile: str | None = None) -> l
     has_profile = any(a == "--profile" or a.startswith("--profile=") for a in raw_args)
     profile_args = ["--profile", default_profile] if (default_profile and not has_profile) else []
     if sys.platform == "darwin" and "--backend" not in raw_args:
-        mac_profile = "pc_1440p" if default_profile in (None, "auto") else default_profile
+        from ark_costruler.capture.macos.sck import find_sck_dylib
+
+        mac_backend = "sck" if find_sck_dylib() is not None else "replay"
+        mac_profile = (
+            "auto"
+            if (mac_backend == "sck" and default_profile in (None, "auto"))
+            else ("pc_1440p" if default_profile in (None, "auto") else default_profile)
+        )
         return [
             "pc-hud",
             *([] if has_profile else ["--profile", mac_profile]),
             "--backend",
-            "replay",
+            mac_backend,
             *raw_args,
         ]
     return ["pc-hud", *profile_args, *raw_args]

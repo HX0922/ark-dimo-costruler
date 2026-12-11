@@ -95,7 +95,10 @@ jobs:
         run: |
           test -d "dist/${{ matrix.app_name }}.app"
           test -f "${{ matrix.artifact_path }}"
-          "dist/${{ matrix.app_name }}.app/Contents/MacOS/${{ matrix.app_name }}" doctor
+          find "dist/${{ matrix.app_name }}.app" -name "libark_sck.dylib" | grep -q "libark_sck.dylib"
+          doctor_out="$("dist/${{ matrix.app_name }}.app/Contents/MacOS/${{ matrix.app_name }}" doctor)"
+          echo "$doctor_out"
+          echo "$doctor_out" | grep -q "\[OK  \] sck"
           ls -lh "${{ matrix.artifact_path }}"
 
       - name: Upload distribution artifact
