@@ -1,6 +1,6 @@
 # ark-dimo-costruler
 
-[![Version](https://img.shields.io/badge/version-v0.3.1-blue.svg)](https://github.com/HX0922/ark-dimo-costruler/releases)
+[![Version](https://img.shields.io/badge/version-v0.3.2-blue.svg)](https://github.com/HX0922/ark-dimo-costruler/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB.svg)](pyproject.toml)
 

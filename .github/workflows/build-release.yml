@@ -17,8 +17,32 @@ permissions:
   contents: write
 
 jobs:
+  build-android-dex:
+    name: Build Android ROI Daemon (ark_roi_server.dex)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compile ArkRoiServer.java into ark_roi_server.dex
+        run: python scripts/build_android_roi_dex.py --out build/android/ark_roi_server.dex
+
+      - name: Upload ark_roi_server.dex artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ark-roi-server-dex
+          path: build/android/ark_roi_server.dex
+          if-no-files-found: error
+
   build-matrix:
     name: Build (${{ matrix.variant }} · ${{ matrix.label }})
+    needs: build-android-dex
     strategy:
       fail-fast: false
       matrix:
@@ -58,6 +82,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Download precompiled Android ROI daemon DEX
+        uses: actions/download-artifact@v4
+        with:
+          name: ark-roi-server-dex
+          path: build/android
+
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
@@ -96,6 +126,9 @@ jobs:
           test -d "dist/${{ matrix.app_name }}.app"
           test -f "${{ matrix.artifact_path }}"
           find "dist/${{ matrix.app_name }}.app" -name "libark_sck.dylib" | grep -q "libark_sck.dylib"
+          if [ "${{ matrix.variant }}" = "emulator-1440p" ]; then
+            find "dist/${{ matrix.app_name }}.app" -name "ark_roi_server.dex" | grep -q "ark_roi_server.dex"
+          fi
           doctor_out="$("dist/${{ matrix.app_name }}.app/Contents/MacOS/${{ matrix.app_name }}" doctor)"
           echo "$doctor_out"
           echo "$doctor_out" | grep -q "\[OK  \] sck"
@@ -121,6 +154,7 @@ jobs:
       - name: Download all 4 built artifacts
         uses: actions/download-artifact@v4
         with:
+          pattern: ark-dimo-costruler-*
           path: release-assets
           merge-multiple: true
 

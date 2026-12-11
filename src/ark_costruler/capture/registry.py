@@ -7,6 +7,7 @@ from typing import Any
 from ark_costruler.capture.base import CaptureBackend, CaptureError
 from ark_costruler.capture.emulator import (
     AdbCaptureBackend,
+    AdbRoiCaptureBackend,
     LDPlayerCaptureBackend,
     MaaAdbCaptureBackend,
     MuMuCaptureBackend,
@@ -22,6 +23,7 @@ BACKEND_CLASSES: dict[str, type[CaptureBackend]] = {
     "maa": MaaAdbCaptureBackend,
     "ldplayer": LDPlayerCaptureBackend,
     "adb": AdbCaptureBackend,
+    "adb_roi": AdbRoiCaptureBackend,
     "sck": ScreenCaptureKitBackend,
     "dxgi": DxgiCaptureBackend,
     "wgc": WgcCaptureBackend,
@@ -95,6 +97,15 @@ def create_backend(
     elif key == "bitblt" and profile is not None:
         kwargs.setdefault("title_patterns", profile.capture.window_title_patterns)
         kwargs.setdefault("process_names", profile.capture.process_names)
+    elif key == "adb_roi" and profile is not None:
+        roi_list = [
+            profile.seal_bar_roi,
+            profile.cost_bar_roi,
+            profile.battle_indicator_roi,
+            profile.pause_indicator_roi,
+        ]
+        kwargs.setdefault("rois", tuple(roi_list))
+        kwargs.setdefault("target_fps", max(1, min(120, int(round(profile.capture.target_hz)))))
     elif key == "sck" and profile is not None:
         kwargs.setdefault("target_fps", max(1, min(120, int(round(profile.capture.target_hz)))))
         if profile.capture.window_title_patterns:

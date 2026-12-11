@@ -26,10 +26,16 @@ def _build_argv(raw_args: list[str], *, default_profile: str | None = None) -> l
     has_profile = any(a == "--profile" or a.startswith("--profile=") for a in raw_args)
     profile_args = ["--profile", default_profile] if (default_profile and not has_profile) else []
     if sys.platform == "darwin" and "--backend" not in raw_args:
+        from ark_costruler.capture.emulator.adb_roi import find_roi_dex, resolve_cross_platform_adb
         from ark_costruler.capture.macos.sck import find_sck_dylib
 
         mac_profile = default_profile or "emulator_1440p"
-        mac_backend = "sck" if find_sck_dylib() is not None else "adb"
+        if find_roi_dex() is not None and resolve_cross_platform_adb() is not None:
+            mac_backend = "adb_roi"
+        elif find_sck_dylib() is not None:
+            mac_backend = "sck"
+        else:
+            mac_backend = "adb"
         return [
             "run",
             *([] if has_profile else ["--profile", mac_profile]),

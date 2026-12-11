@@ -152,6 +152,25 @@ def build(
     if clean:
         cmd.append("--clean")
 
+    # Bundle precompiled Android resident ROI daemon DEX if present (or build when SDK exists)
+    dex_candidates = [
+        BUILD_ROOT / "android" / "ark_roi_server.dex",
+        ROOT / "native" / "android" / "ark_roi_server.dex",
+    ]
+    roi_dex = next((p for p in dex_candidates if p.is_file()), None)
+    if roi_dex is None:
+        scripts_dir = str(ROOT / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        try:
+            from build_android_roi_dex import build_android_roi_dex
+
+            roi_dex = build_android_roi_dex(output_path=BUILD_ROOT / "android" / "ark_roi_server.dex")
+        except Exception as exc:
+            print(f"Info: skipping Android ROI DEX build ({exc})")
+    if roi_dex is not None and roi_dex.is_file():
+        cmd.extend(["--add-data", f"{roi_dex}{sep}native/android"])
+
     if sys.platform == "darwin":
         scripts_dir = str(ROOT / "scripts")
         if scripts_dir not in sys.path:

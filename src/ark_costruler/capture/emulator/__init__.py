@@ -1,6 +1,7 @@
 """Android Emulator capture backends (MuMu 12 IPC, LDPlayer, generic ADB)."""
 
 from ark_costruler.capture.emulator.adb import AdbCaptureBackend
+from ark_costruler.capture.emulator.adb_roi import AdbRoiCaptureBackend
 from ark_costruler.capture.emulator.base import EmulatorCaptureBackend
 from ark_costruler.capture.emulator.discovery import (
     find_mumu_install_dirs,
@@ -14,6 +15,7 @@ from ark_costruler.capture.emulator.roi_probe import RoiProbeReport, probe_frame
 
 __all__ = [
     "AdbCaptureBackend",
+    "AdbRoiCaptureBackend",
     "EmulatorCaptureBackend",
     "LDPlayerCaptureBackend",
     "MaaAdbCaptureBackend",

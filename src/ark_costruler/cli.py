@@ -86,7 +86,7 @@ def _emulator_backend_kwargs(backend_name: str, args: argparse.Namespace) -> dic
             kwargs["serial"] = args.serial
         if getattr(args, "instance_index", None) is not None:
             kwargs["instance_index"] = int(args.instance_index)
-    elif key == "adb":
+    elif key in ("adb", "adb_roi"):
         if getattr(args, "adb_path", None):
             kwargs["adb_path"] = args.adb_path
         if getattr(args, "serial", None):
@@ -474,7 +474,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_run = sub.add_parser("run", help="Run the ruler in headless CLI mode or PySide6 overlay HUD.")
     p_run.add_argument("--profile", default="pc_1440p", help="Profile name or YAML path.")
-    p_run.add_argument("--backend", default="replay", help="Backend: auto|mumu|maa|ldplayer|adb|sck|wgc|bitblt|dxgi|replay|dir_replay")
+    p_run.add_argument("--backend", default="replay", help="Backend: auto|mumu|maa|ldplayer|adb|adb_roi|sck|wgc|bitblt|dxgi|replay|dir_replay")
     p_run.add_argument("--replay-dir", default=None, help="Image directory when --backend dir_replay.")
     p_run.add_argument("--ui", action="store_true", help="Launch always-on-top floating HUD overlay.")
     p_run.add_argument(
