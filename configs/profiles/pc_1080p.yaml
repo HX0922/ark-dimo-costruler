@@ -68,6 +68,7 @@ capture:
   window_title_patterns:
     - "明日方舟"
     - "Arknights"
+    - "アークナイツ"
   process_names:
     - "Arknights.exe"
   crop_client_area: true

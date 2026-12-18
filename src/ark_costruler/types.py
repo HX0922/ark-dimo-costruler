@@ -9,6 +9,10 @@ from typing import Any, Callable, Sequence
 RGBPixel = tuple[int, int, int]
 PixelRow = Sequence[RGBPixel]
 
+# Window-title substrings of the official Arknights PC client across regions:
+# CN (明日方舟), Global/EN (Arknights) and JP (アークナイツ).
+ARKNIGHTS_WINDOW_TITLES: tuple[str, ...] = ("明日方舟", "Arknights", "アークナイツ")
+
 
 class PlatformKind(str, Enum):
     """Runtime platform branch."""

@@ -12,7 +12,7 @@ try:
 except ImportError:  # pragma: no cover - optional dependency fallback
     _yaml = None
 
-from ark_costruler.types import PlatformKind, Rect, Resolution
+from ark_costruler.types import ARKNIGHTS_WINDOW_TITLES, PlatformKind, Rect, Resolution
 
 
 def _resolve_default_profiles_dir() -> Path:
@@ -59,7 +59,7 @@ class SolverConfig:
 class CaptureConfig:
     preferred_backends: tuple[str, ...] = ("replay",)
     target_hz: float = 60.0
-    window_title_patterns: tuple[str, ...] = ("明日方舟", "Arknights")
+    window_title_patterns: tuple[str, ...] = ARKNIGHTS_WINDOW_TITLES
     process_names: tuple[str, ...] = ("Arknights.exe",)
     crop_client_area: bool = True
     ui_scaler: float = 1.0
@@ -273,7 +273,7 @@ def load_profile(path: str | Path) -> ProfileConfig:
         capture=CaptureConfig(
             preferred_backends=tuple(cap_raw.get("preferred_backends", ["replay"])),
             target_hz=float(cap_raw.get("target_hz", 60.0)),
-            window_title_patterns=tuple(cap_raw.get("window_title_patterns", ["明日方舟", "Arknights"])),
+            window_title_patterns=tuple(cap_raw.get("window_title_patterns", list(ARKNIGHTS_WINDOW_TITLES))),
             process_names=tuple(cap_raw.get("process_names", ["Arknights.exe"])),
             crop_client_area=bool(cap_raw.get("crop_client_area", True)),
             ui_scaler=float(cap_raw.get("ui_scaler", 1.0)),

@@ -25,7 +25,7 @@ from typing import Any, Sequence
 from ark_costruler.capture.base import CaptureBackend, CaptureError
 from ark_costruler.capture.pc.bitblt import BitBltCaptureBackend
 from ark_costruler.capture.pc.window import PCWindowInfo, PCWindowLocator
-from ark_costruler.types import Frame, PlatformKind, RGBPixel, Rect, TargetInfo
+from ark_costruler.types import ARKNIGHTS_WINDOW_TITLES, Frame, PlatformKind, RGBPixel, Rect, TargetInfo
 
 # D3D11 / DXGI constants
 D3D_DRIVER_TYPE_UNKNOWN = 0
@@ -218,7 +218,7 @@ class DxgiCaptureBackend(CaptureBackend):
         self,
         *,
         hwnd: int | None = None,
-        title_patterns: Sequence[str] = ("明日方舟", "Arknights"),
+        title_patterns: Sequence[str] = ARKNIGHTS_WINDOW_TITLES,
         process_names: Sequence[str] = ("Arknights.exe",),
         rois: Sequence[Rect] | None = None,
         full_frame: bool = False,
