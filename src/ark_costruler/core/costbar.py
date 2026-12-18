@@ -39,6 +39,7 @@ class CostBarFallback:
         self.cost_bar_roi = cost_bar_roi
         self.frames_per_dp = max(1, frames_per_dp)
         self._dp_wraps: int = 0
+        self._vanished_from_px: int | None = None
         self._last_ratio: float | None = None
         self._last_white_px: int | None = None
         self._px_per_frame_samples: deque[float] = deque(maxlen=24)
@@ -54,6 +55,7 @@ class CostBarFallback:
         self._dp_wraps = 0
         self._last_ratio = None
         self._last_white_px = None
+        self._vanished_from_px = None
         self._px_per_frame_samples.clear()
         self._frame_carry = 0.0
         self._px_since_commit = 0
@@ -155,6 +157,15 @@ class CostBarFallback:
         prev_px = self._last_white_px
         self._last_white_px = white_px
         self._last_ratio = ratio
+
+        # A bar short of a wrap that reads 0 and later comes back at the very same length had
+        # vanished (screen dimmed / HUD hidden), not restarted: read the return as no movement.
+        if white_px == 0 and prev_px is not None and 0 < prev_px < int(total_px * 0.80):
+            self._vanished_from_px = prev_px
+        elif white_px > 0 and self._vanished_from_px is not None:
+            if prev_px == 0 and white_px == self._vanished_from_px:
+                prev_px = white_px
+            self._vanished_from_px = None
 
         if prev_px is None:
             return CostBarReading(

@@ -237,6 +237,38 @@ class PauseRateChange(unittest.TestCase):
         self.assertEqual(got, recorded)  # incl. 2X occlusion bridge and the held-pause step at 21.0 s
 
 
+class HudBlinkWhilePaused(unittest.TestCase):
+    """ArkAutoplay device report 2026-12-09 (1920x1080): deploying while paused, the screen dimmed for
+    ~0.5 s; seal and DP bar both unreadable (DP bar read 0 px), then back exactly as before (5 px)."""
+
+    @staticmethod
+    def steps(widths: list[int]) -> list[int]:
+        from ark_costruler.core.costbar import CostBarFallback
+        from ark_costruler.types import Rect
+
+        cb = CostBarFallback(Rect(0, 0, 162, 4))
+        out = []
+        for i, w in enumerate(widths):
+            cb._measure_white_px = lambda _f, w=w: (w, 162)
+            out.append(cb.observe_step(Frame(width=1920, height=1080, timestamp_s=i / 60.0, row_sampler=lambda _r: [])).step_frames)
+        return out
+
+    def test_bar_back_at_the_same_length_did_not_move(self) -> None:
+        self.assertEqual(self.steps([5, 5, 0, 0, 0, 5, 5]), [0] * 7)
+        # unchanged readings (ArkAutoplay tests/test_clock_guard.py GuardedCostBar)
+        self.assertEqual(self.steps([5, 6, 8, 9]), [0, 1, 1, 1])
+        self.assertEqual(self.steps([5, 0, 0, 8, 9]), [0, 0, 0, 1, 1])  # longer on return: it did move
+        self.assertEqual(self.steps([150, 0, 3, 9]), [0, 1, 1, 1])  # restart from near full
+        self.assertEqual(self.steps([40, 0, 0, 40, 46]), [0, 0, 0, 0, 1])
+        self.assertEqual(self.steps([0, 0, 2, 4]), [0, 0, 1, 1])
+
+    def test_clock_frame_unchanged_across_the_blink(self) -> None:
+        rows = [(0.0, 1.0, 60, 1, 5, [400]), (1.0167, 1.4333, 26, 1, 0, []), (1.45, 2.45, 60, 1, 5, [400])]
+        out = feed(rows, 1080)
+        self.assertEqual(out[-1][0], out[59][0])
+        self.assertNotIn("costbar_assist_occlusion", [n for _, n in out])
+
+
 class PausedCostBarAssist(unittest.TestCase):
     """Real-device ArkAutoplay logs (pc_1080p, 2026-12-17)."""
 
