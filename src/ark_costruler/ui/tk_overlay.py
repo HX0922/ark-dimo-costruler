@@ -40,6 +40,7 @@ from ark_costruler.capture.pc.window import (
 from ark_costruler.compat.api_protocol import VALID_DISPLAY_MODES
 from ark_costruler.compat.timeline import TimelineNode, load_timeline
 from ark_costruler.core.engine import RulerEngine
+from ark_costruler.server import SERVERS, current_server, save_server, server_label, server_status
 from ark_costruler.types import PlatformKind, Rect
 from ark_costruler.ui.viewmodel import (
     PALETTE_AMBER,
@@ -195,6 +196,8 @@ class TkCostRulerOverlay:
         self._toast_until_ticks: int = 0
         self._follow_counter: int = 0
         self._topmost_counter: int = 0
+        self._server_check_counter: int = 0
+        self._server_warning: str | None = None
         self._closed: bool = False
         self._last_mumu_pos: tuple[int, int] | None = None
         self._toolbar_hovered: bool = False
@@ -951,6 +954,13 @@ class TkCostRulerOverlay:
         lock_mark = "✓ " if self.prefs.locked else "   "
         menu.add_command(label=f"{lock_mark}Lock Position", command=self._toggle_locked)
         menu.add_separator()
+        server_menu = tk.Menu(menu, tearoff=0, bg="#111822", fg=PALETTE_TEXT, activebackground="#1e3a52")
+        chosen = current_server()
+        for sid, label in SERVERS:
+            mark = "✓ " if sid == chosen else "   "
+            server_menu.add_command(label=f"{mark}{sid.upper()} {label}", command=lambda v=sid: self._set_server(v))
+        menu.add_cascade(label=f"Server ({server_label(chosen)})", menu=server_menu)
+
         menu.add_command(label="Load Timeline JSON...", command=self._cmd_load_timeline_dialog)
         if self._timeline_nodes:
             menu.add_command(label="Clear Timeline", command=self._cmd_clear_timeline)
@@ -1133,6 +1143,8 @@ class TkCostRulerOverlay:
                     status_text = f"{bname} {hz_tag}{res_tag}{ui_tag}{api_tag}{ct_tag}"
                 else:
                     status_text = f"{bname} {hz_tag} · {lut_tag}{ui_tag}{api_tag}{ct_tag}"
+        if self._server_warning:
+            status_text, status_fg = f"⚠ {self._server_warning}", PALETTE_AMBER
         self._cfg(self.status_label, text=status_text, fg=status_fg)
 
         if self._timeline_nodes:
@@ -1168,6 +1180,12 @@ class TkCostRulerOverlay:
         cal_res = self.worker.consume_calibration_result()
         if cal_res is not None:
             self._show_toast(cal_res.message, duration_ticks=240)
+        if self._server_check_counter % 60 == 0:
+            try:
+                self._server_warning = server_status(self.engine.backend)["serverWarning"]
+            except Exception:
+                self._server_warning = None
+        self._server_check_counter += 1
         st, tel = self.worker.get_view()
         self.render(st, tel)
         self._update_follow_mumu()
@@ -1176,6 +1194,15 @@ class TkCostRulerOverlay:
             reinforce_topmost(self._hwnd)
         interval_ms = max(12, int(round(1000.0 / min(60.0, self.refresh_hz))))
         self.root.after(interval_ms, self._poll_ui)
+
+    def _set_server(self, server: str) -> None:
+        try:
+            save_server(server)
+        except OSError as exc:
+            self._show_toast(f"区服未能保存：{exc}", duration_ticks=240)
+            return
+        self._server_check_counter = 0
+        self._show_toast(f"区服：{server_label(server)}", duration_ticks=120)
 
     def close(self) -> None:
         if self._closed:

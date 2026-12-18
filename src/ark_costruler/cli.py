@@ -102,6 +102,31 @@ def _emulator_backend_kwargs(backend_name: str, args: argparse.Namespace) -> dic
     return kwargs
 
 
+def _cmd_server(args: argparse.Namespace) -> int:
+    from ark_costruler.server import SERVERS, load_server, save_server, server_label, settings_path
+
+    if args.choice is not None:
+        target = save_server(None if args.choice == "none" else args.choice)
+        print(f"区服已记录：{server_label(load_server(target))}（{target}）")
+        return 0
+    current = load_server()
+    print(f"当前区服：{current or 'null'}  {server_label(current)}")
+    print(f"记录文件：{settings_path()}")
+    print("可选：" + "  ".join(f"{sid}={label}" for sid, label in SERVERS) + "  none=清除")
+    return 0
+
+
+def _print_server_warning_once(engine: RulerEngine, state: dict[str, bool]) -> None:
+    if state.get("checked"):
+        return
+    from ark_costruler.server import server_status
+
+    status = server_status(engine.backend)
+    if status["serverWarning"]:
+        print(f"警告：{status['serverWarning']}（ark-costruler server <cn|tc|en|jp> 可改）", file=sys.stderr)
+    state["checked"] = True
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     profile = resolve_profile(args.profile)
     if args.backend == "replay":
@@ -142,10 +167,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
         with backend:
             count = 0
+            server_check: dict[str, bool] = {}
             while args.ticks <= 0 or count < args.ticks:
                 snap = engine.tick()
                 if snap is None:
                     break
+                _print_server_warning_once(engine, server_check)
                 r = snap.reading
                 if count % max(1, args.print_every) == 0:
                     print(
@@ -468,6 +495,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc = sub.add_parser("doctor", help="Check environment, profiles, and backend availability.")
     p_doc.set_defaults(func=_cmd_doctor)
 
+    p_srv = sub.add_parser("server", help="Show or record the game server (区服) shared with embedding programs.")
+    p_srv.add_argument("choice", nargs="?", choices=["cn", "tc", "en", "jp", "none"], default=None)
+    p_srv.set_defaults(func=_cmd_server)
+
     p_list = sub.add_parser("list-targets", help="Discover emulator instances and PC client windows.")
     p_list.add_argument("--platform", choices=["emulator", "pc", "replay"], default=None)
     p_list.set_defaults(func=_cmd_list_targets)
@@ -603,6 +634,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")  # CJK labels on cp950 / cp936 consoles
+        except (AttributeError, ValueError):
+            pass
     return int(args.func(args))
 
 
