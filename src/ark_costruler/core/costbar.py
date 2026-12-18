@@ -60,6 +60,13 @@ class CostBarFallback:
         self._rate_pairs.clear()
         self._zero_px_run_frames = 0
 
+    def forget_rate(self) -> None:
+        """Drop the learned px/frame window (the DP regen rate may differ after a long pause)."""
+        self._rate_pairs.clear()
+        self._frame_carry = 0.0
+        self._px_since_commit = 0
+        self._zero_px_run_frames = 0
+
     @property
     def mean_px_per_frame(self) -> float | None:
         """Ratio-of-sums white-bar rate over recent seal commits (None until >= 12 frames seen)."""

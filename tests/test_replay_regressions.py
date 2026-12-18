@@ -111,7 +111,7 @@ class GlobalClientRecording(unittest.TestCase):
             self.assertEqual(held, {frame}, f"pause at vf {start}")
 
 
-def feed(rows, height, cycle=0, direction="rising"):
+def feed(rows, height, cycle=0, direction="rising", *, ui_scale=False):
     """Replay reading-level rows ``[t0, t1, n, paused, cb_px, cands, F, cursor]``; return [(F, note)].
 
     The first sample seeds an already-synced anchor (port of ArkAutoplay tests/test_clock_guard.feed).
@@ -119,6 +119,8 @@ def feed(rows, height, cycle=0, direction="rising"):
     profile = resolve_profile("pc_1440p" if height == 1440 else "pc_1080p")
     lut, alt = RulerEngine._load_profile_luts(profile)
     clock = OrangeClock(profile, lut=lut, alt_lut=alt)
+    if ui_scale:
+        clock._apply_ui_scale(True)
     cur: dict[str, list] = {}
     total = clock.active_cost_roi.width
     out: list[tuple[int | None, str]] = []
@@ -200,23 +202,39 @@ class StepPauseUnderOcclusion(unittest.TestCase):
 
     def test_cost_bar_wrapping_to_zero_as_the_step_pauses(self) -> None:
         # Audit A06 (ArkAutoplay 2026-12-13): the bar fills up and restarts on the very tick the step
-        # re-pauses, with the seal bar hidden. That is one frame; a bar far from full vanishing is not.
+        # re-pauses, with the seal bar hidden. That is one frame; a bar far from full vanishing, or a
+        # bar that comes back as long as before (it flashed out), is not.
         for height in (1080, 1440):
-            profile = resolve_profile("pc_1440p" if height == 1440 else "pc_1080p")
-            full = profile.cost_bar_roi.width
-            lut, _ = RulerEngine._load_profile_luts(profile)
-            px = min(range(1, lut.full_px), key=lambda p: abs(lut.lookup(p, Direction.RISING) - 600))
+            for scale in (False, True):
+                profile = resolve_profile("pc_1440p" if height == 1440 else "pc_1080p")
+                full = (profile.alt_ui_scale.cost_bar_roi if scale else profile.cost_bar_roi).width
+                lut, alt = RulerEngine._load_profile_luts(profile)
+                lut = alt if scale else lut
+                px = min(range(1, lut.full_px), key=lambda p: abs(lut.lookup(p, Direction.RISING) - 600))
 
-            def play(*stop: int, before: int = full - 4) -> list[int]:
-                rows = [(0.0, 0.1, 6, 0, before, [px]), (0.12, 0.2, 5, 0, before, [])]
-                rows += [(0.22 + 0.1 * i, 0.3 + 0.1 * i, 5, 1, cb, []) for i, cb in enumerate(stop)]
-                return [f for f, _ in feed(rows, height)]
+                def play(*stop: int, before: int = full - 4) -> list[int]:
+                    rows = [(0.0, 0.1, 6, 0, before, [px]), (0.12, 0.2, 5, 0, before, [])]
+                    rows += [(0.22 + 0.1 * i, 0.3 + 0.1 * i, 5, 1, cb, []) for i, cb in enumerate(stop)]
+                    return [f for f, _ in feed(rows, height, ui_scale=scale)]
 
-            start = play(full - 4)[0]
-            self.assertEqual(play(full - 4)[-1], start, height)
-            self.assertEqual(play(0)[-1], start + 1, height)
-            self.assertEqual(play(1)[-1], start + 1, height)
-            self.assertEqual(play(0, before=int(full * 0.83))[-1], start, height)
+                where = (height, scale)
+                start = play(full - 4)[0]
+                self.assertEqual(play(full - 4)[-1], start, where)
+                self.assertEqual(play(0)[-1], start + 1, where)  # a real restart from full
+                self.assertEqual(play(1)[-1], start + 1, where)
+                self.assertEqual(play(0, 0)[-1], start + 1, where)  # stays empty while paused
+                self.assertEqual(play(0, full - 4)[-1], start, where)  # flashed out and came back
+                self.assertEqual(play(0, before=int(full * 0.83))[-1], start, where)  # far from full
+
+
+class PauseRateChange(unittest.TestCase):
+    """Global 1080p device log 16:04:38: DP regen per frame changes across a long pause."""
+
+    def test_reads_what_the_device_read(self) -> None:
+        sc = json.loads((DATA / "pause_rate_change_trace_1080p.json").read_text(encoding="utf-8"))
+        got = [f for f, _ in feed(sc["rows"], sc["height"], sc["start"]["cyc"], sc["start"]["dir"])]
+        recorded = [r[6] for r in sc["rows"] for _ in range(r[2])]
+        self.assertEqual(got, recorded)  # incl. 2X occlusion bridge and the held-pause step at 21.0 s
 
 
 class PausedCostBarAssist(unittest.TestCase):

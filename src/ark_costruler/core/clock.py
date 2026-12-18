@@ -22,6 +22,9 @@ from ark_costruler.types import ClockReading, ClockSource, Direction, Frame, Pla
 # the seal bar. A "step" after the seal has been frozen for longer comes from a card dragged over the
 # bar (observed 0.97-1.89 s after pausing on device), so it must not add a frame.
 PAUSED_PLATEAU_ASSIST_S = 0.25
+# A pause this long often hides a regen change (speed toggle, cost skill, deployment):
+# relearn the DP-bar px/frame rate afterwards instead of bridging with the old one.
+RATE_FORGET_PAUSE_S = 0.5
 
 # Slow motion (0.2x bullet time, 1/8 speed): one seal pixel can span 2 logic frames and neither the
 # cursor cue (disabled below 1440p) nor the slow DP bar may move inside it. When recent seal commits
@@ -130,6 +133,9 @@ class OrangeClock:
         self._paused_run_s: float = 0.0
         self._last_commit_ts: float | None = None
         self._last_cb_step_ts: float | None = None
+        self._tick_paused: bool = False
+        self._cb_disturbed_in_pause: bool = False
+        self._paused_wrap: tuple[int, int] | None = None  # (frame after the wrap step, px before it)
         self._cadence: deque[tuple[float, int]] = deque(maxlen=6)
 
     def reset_battle(self) -> None:
@@ -152,6 +158,9 @@ class OrangeClock:
         self._paused_run_s = 0.0
         self._last_commit_ts = None
         self._last_cb_step_ts = None
+        self._tick_paused = False
+        self._cb_disturbed_in_pause = False
+        self._paused_wrap = None
         self._cadence.clear()
 
     @property
@@ -237,7 +246,34 @@ class OrangeClock:
             return cb.prev_px is not None and cb.prev_px >= cb.total_px - near
         return True
 
+    def _bridge_occlusion(self, cb, is_paused: bool) -> None:
+        self.latest_frame += cb.step_frames
+        self._secondary_assist_frames += cb.step_frames
+        self._flaky = True
+        if is_paused and cb.wrapped and cb.prev_px is not None:
+            self._paused_wrap = (self.latest_frame, cb.prev_px)
+
+    def _retract_paused_wrap(self, cb) -> bool:
+        """Undo a pause-onset wrap frame if the bar comes back as long as before (it had flashed out)."""
+        if self._paused_wrap is None or cb is None or cb.total_px <= 0 or not self._tick_paused:
+            return False
+        frame_after, px_before = self._paused_wrap
+        if self.latest_frame != frame_after:
+            self._paused_wrap = None
+            return False
+        if cb.white_px < px_before - max(6, int(0.05 * cb.total_px)):
+            return False
+        self._paused_wrap = None
+        self.latest_frame -= 1
+        self._secondary_assist_frames = max(0, self._secondary_assist_frames - 1)
+        self.costbar._dp_wraps = max(0, self.costbar._dp_wraps - 1)
+        return True
+
     def _note_cb_step(self, cb, timestamp_s: float) -> None:
+        if cb is not None and self._tick_paused and cb.total_px > 0 and cb.delta_px < 0 and not cb.wrapped:
+            # The bar cannot shrink in a pause except by being covered (card drag, menu):
+            # stop trusting its steps until the game runs again.
+            self._cb_disturbed_in_pause = True
         if cb is not None and cb.step_frames > 0:
             self._last_cb_step_ts = timestamp_s
 
@@ -337,10 +373,17 @@ class OrangeClock:
 
         self._was_in_battle = True
         if state.is_paused:
+            self._tick_paused = True
+            was = self._paused_run_s
             self._paused_run_s += max(0.0, dt_s)
+            if was <= RATE_FORGET_PAUSE_S < self._paused_run_s:
+                self.costbar.forget_rate()
             self._cadence.clear()
         else:
             self._paused_run_s = 0.0
+            self._tick_paused = False
+            self._cb_disturbed_in_pause = False
+            self._paused_wrap = None
 
         if native_ok and candidates:
             self._seen_valid_fill_this_battle = True
@@ -393,10 +436,10 @@ class OrangeClock:
                         self._secondary_assist_frames += step_add
                         note = "costbar_assist_trough"
                 elif self._paused_occlusion_step_ok(cb, state.is_paused):
-                    self.latest_frame += cb.step_frames
-                    self._secondary_assist_frames += cb.step_frames
-                    self._flaky = True
+                    self._bridge_occlusion(cb, state.is_paused)
                     note = "costbar_assist_occlusion"
+            elif step.frozen and state.is_paused and self._retract_paused_wrap(cb):
+                note = "costbar_wrap_retracted"
 
             return ClockReading(
                 total_frame=self.latest_frame,
@@ -562,10 +605,10 @@ class OrangeClock:
                         step.note == "reanchor_pending" or self._paused_occlusion_step_ok(cb, state.is_paused)
                     ):
                         # Master occluded or reanchor_pending without strong lock: bridge with white DP bar & mark Flaky
-                        self.latest_frame += cb.step_frames
-                        self._secondary_assist_frames += cb.step_frames
-                        self._flaky = True
+                        self._bridge_occlusion(cb, state.is_paused)
                         note = "costbar_assist_occlusion"
+                    elif state.is_paused and self._retract_paused_wrap(cb):
+                        note = "costbar_wrap_retracted"
                 elif step.note == "falling_trough_hold":
                     if cb.step_frames > 0 and self._secondary_assist_frames < 2:
                         step_add = min(cb.step_frames, 2 - self._secondary_assist_frames)
@@ -591,6 +634,7 @@ class OrangeClock:
                         elif cb.step_frames > 0 and (
                             not state.is_paused
                             or self._paused_run_s <= PAUSED_PLATEAU_ASSIST_S
+                            or (cb.step_frames == 1 and not self._cb_disturbed_in_pause)
                             or (
                                 self._last_commit_ts is not None
                                 and frame.timestamp_s - self._last_commit_ts <= PAUSED_PLATEAU_ASSIST_S
