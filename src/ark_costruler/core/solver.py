@@ -11,6 +11,12 @@ from ark_costruler.types import Direction
 
 CONFIRM_ADVANCE = 8
 
+# The first paused ticks still carry the logic frames that ran between the last running capture and
+# the moment the game froze (at 2X a 60 Hz capture routinely skips one logic frame, so the frozen
+# frame can sit 3 frames past the last running read). Keep the running per-tick cap for this window.
+PAUSE_ONSET_GRACE_S = 0.05
+PAUSE_ONSET_GRACE_TICKS = 2
+
 
 def max_forward_for(hz: float) -> int:
     """Sampling-rate adaptive max logic frames allowed per tick during normal rising."""
@@ -94,6 +100,8 @@ class MonotonicSolver:
         self._paused_since_sync_s: float = 0.0
         self._has_wall_clock: bool = False
         self._paused_anchor_hits: int = 0
+        self._paused_run_ticks: int = 0
+        self._paused_run_s: float = 0.0
 
         # Tentative re-anchor accumulator
         self._pending_start_frame: int | None = None
@@ -121,6 +129,8 @@ class MonotonicSolver:
         self._paused_since_sync_s = 0.0
         self._has_wall_clock = False
         self._paused_anchor_hits = 0
+        self._paused_run_ticks = 0
+        self._paused_run_s = 0.0
         self._clear_pending()
         self._rejected_recovery_branch = None
         self._traj_last_fill = None
@@ -135,6 +145,13 @@ class MonotonicSolver:
     @property
     def ticks_since_sync(self) -> int:
         return self._ticks_since_sync
+
+    @property
+    def pause_onset_grace_active(self) -> bool:
+        """True on the first paused tick(s), which may still show the final running step."""
+        if self._paused_run_ticks <= 0:
+            return False
+        return self._paused_run_ticks <= PAUSE_ONSET_GRACE_TICKS or self._paused_run_s <= PAUSE_ONSET_GRACE_S
 
     @property
     def net_advance(self) -> int:
@@ -424,8 +441,14 @@ class MonotonicSolver:
         normal_lock = self.net_advance >= self.confirm_advance and self._pending_distinct_px >= min_distinct
         return normal_lock or fast_peak_lock or fast_falling_lock or fast_hint_lock
 
+    def _tight_for(self, cand: TentativeSolution, *, is_paused: bool) -> bool:
+        """Paused or falling candidates use the tight cap, except a rising read on the pause-onset tick."""
+        if not cand.rising:
+            return True
+        return is_paused and not self.pause_onset_grace_active
+
     def _eff_cap_for(self, cand: TentativeSolution, *, is_paused: bool, cap_rise: int, cap_tight: int) -> int:
-        cap = cap_tight if (is_paused or not cand.rising) else cap_rise
+        cap = cap_tight if self._tight_for(cand, is_paused=is_paused) else cap_rise
         if self._anchor_fill_px == 0 and self._anchor_oc == 0 and cand.rising:
             return max(cap, 4)
         return cap
@@ -445,7 +468,7 @@ class MonotonicSolver:
         (<= 65 fps unpaused to cover 2x speed, bounded paused T-step margin so long pauses
         or 30/60 Hz polling never inflate room to 300 fps and trigger spurious +1 cycle jumps).
         """
-        cap = cap_tight if (is_paused or not cand.rising) else cap_rise
+        cap = cap_tight if self._tight_for(cand, is_paused=is_paused) else cap_rise
         if self._has_wall_clock:
             unpaused_s = max(self._unpaused_since_sync_s, self._lost_sync_elapsed_s)
             paused_margin = min(self._paused_since_sync_s * 5.0, 60.0)
@@ -614,6 +637,12 @@ class MonotonicSolver:
     ) -> SolverStepResult:
         """Process one tick's multi-candidate right edges and return the monotonic frame reading."""
         self._ticks_since_sync += 1
+        if is_paused:
+            self._paused_run_ticks += 1
+            self._paused_run_s += max(0.0, dt_s)
+        else:
+            self._paused_run_ticks = 0
+            self._paused_run_s = 0.0
         if dt_s > 0.0:
             self._has_wall_clock = True
             step_dt = min(dt_s, 1.0)

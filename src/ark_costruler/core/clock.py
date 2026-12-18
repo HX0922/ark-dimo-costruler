@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import deque
+
 from ark_costruler.config import ProfileConfig
 from ark_costruler.core.battle_state import BattleStateDetector
 from ark_costruler.core.color import extract_row_rgb, is_orange
@@ -13,6 +15,21 @@ from ark_costruler.core.lut import SealBarLUT, build_nominal_lut, is_native_reso
 from ark_costruler.core.solver import MonotonicSolver
 from ark_costruler.core.subpixel import CursorSubpixelTracker
 from ark_costruler.types import ClockReading, ClockSource, Direction, Frame, PlatformKind, Rect
+
+
+# While paused the white DP bar can only legitimately step right next to genuine motion: at the
+# pause onset (a step landing, observed within 0.016 s on device) or right after a paused T-step moved
+# the seal bar. A "step" after the seal has been frozen for longer comes from a card dragged over the
+# bar (observed 0.97-1.89 s after pausing on device), so it must not add a frame.
+PAUSED_PLATEAU_ASSIST_S = 0.25
+
+# Slow motion (0.2x bullet time, 1/8 speed): one seal pixel can span 2 logic frames and neither the
+# cursor cue (disabled below 1440p) nor the slow DP bar may move inside it. When recent seal commits
+# show a steady slow cadence, the plateau's next frame starts exactly one period after its first
+# frame was seen; advance then instead of holding until the next pixel and jumping +2.
+CADENCE_MIN_PERIOD_S = 0.06  # slower than ~16 logic fps: 0.2x is 0.167 s, 1X is 0.033 s
+CADENCE_MIN_COMMITS = 3
+CADENCE_MIN_SPAN_FRAMES = 3
 
 
 class OrangeClock:
@@ -110,6 +127,9 @@ class OrangeClock:
         self._flaky: bool = False
         self._out_of_battle_ticks: int = 0
         self._out_of_battle_s: float = 0.0
+        self._paused_run_s: float = 0.0
+        self._last_commit_ts: float | None = None
+        self._cadence: deque[tuple[float, int]] = deque(maxlen=6)
 
     def reset_battle(self) -> None:
         """Reset per-battle timing state while keeping the active LUT."""
@@ -128,6 +148,9 @@ class OrangeClock:
         self._alt_switch_hits = 0
         self._out_of_battle_ticks = 0
         self._out_of_battle_s = 0.0
+        self._paused_run_s = 0.0
+        self._last_commit_ts = None
+        self._cadence.clear()
 
     @property
     def active_ui_scaler(self) -> float:
@@ -171,6 +194,23 @@ class OrangeClock:
             self._primary_lut = lut
         self.lut = lut
         self.solver.update_lut(lut)
+
+    def _cadence_period_s(self, hz: float) -> float | None:
+        """Logic-frame period from recent running seal commits, if steady and slow enough."""
+        if len(self._cadence) < CADENCE_MIN_COMMITS:
+            return None
+        t0, f0 = self._cadence[0]
+        t1, f1 = self._cadence[-1]
+        span = f1 - f0
+        if span < CADENCE_MIN_SPAN_FRAMES or t1 <= t0:
+            return None
+        period = (t1 - t0) / span
+        if period < CADENCE_MIN_PERIOD_S:
+            return None
+        tol = max(0.2 * period, 0.6 / max(hz, 1.0))
+        if any(abs(t - (t0 + (f - f0) * period)) > tol for t, f in self._cadence):
+            return None
+        return period
 
     def _estimate_hz_and_dt(self, timestamp_s: float) -> tuple[float, float]:
         if self._last_timestamp_s is None:
@@ -267,6 +307,11 @@ class OrangeClock:
             self._out_of_battle_s = 0.0
 
         self._was_in_battle = True
+        if state.is_paused:
+            self._paused_run_s += max(0.0, dt_s)
+            self._cadence.clear()
+        else:
+            self._paused_run_s = 0.0
 
         if native_ok and candidates:
             self._seen_valid_fill_this_battle = True
@@ -449,6 +494,11 @@ class OrangeClock:
             self._flaky = False
             self._secondary_assist_frames = 0
             self._plateau_assist_frames = 0
+            self._last_commit_ts = frame.timestamp_s
+            if state.is_paused or step.note != "synced_advance" or step.direction == Direction.FALLING:
+                self._cadence.clear()
+            else:
+                self._cadence.append((frame.timestamp_s, step.total_frame))
             if cb_pre is not None:
                 cb_step = cb_pre
             else:
@@ -497,12 +547,32 @@ class OrangeClock:
                             self._secondary_assist_frames += 1
                             self._plateau_assist_frames += 1
                             note = "cursor_subpixel_plateau"
-                        elif cb.step_frames > 0:
+                        elif cb.step_frames > 0 and (
+                            not state.is_paused
+                            or self._paused_run_s <= PAUSED_PLATEAU_ASSIST_S
+                            or (
+                                self._last_commit_ts is not None
+                                and frame.timestamp_s - self._last_commit_ts <= PAUSED_PLATEAU_ASSIST_S
+                            )
+                        ):
                             # Fallback to white DP bar when cursor cue is occluded or unsupported
                             self.latest_frame += 1
                             self._secondary_assist_frames += 1
                             self._plateau_assist_frames += 1
                             note = "costbar_assist_plateau"
+                        elif not state.is_paused and step.note == "unpaused_zero_delta_hold" and self._cadence:
+                            period = self._cadence_period_s(hz)
+                            t_commit, f_commit = self._cadence[-1]
+                            due = t_commit + (self._plateau_assist_frames + 1) * period if period else None
+                            if (
+                                due is not None
+                                and f_commit == self._last_master_frame
+                                and frame.timestamp_s + 1e-6 >= due
+                            ):
+                                self.latest_frame += 1
+                                self._secondary_assist_frames += 1
+                                self._plateau_assist_frames += 1
+                                note = "cadence_plateau"
                     elif (
                         cb.step_frames > 0
                         and not state.is_paused

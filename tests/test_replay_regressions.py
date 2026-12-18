@@ -1,0 +1,181 @@
+"""Regression replays of real recordings / real-device logs through OrangeClock (stdlib only).
+
+1. ``global_pc_1080p_scanlines.json.gz``: every scanline OrangeClock sampled from a 2052-frame
+   Global client 1920x1080 (UI 90%) 60 fps recording (built by ``scripts/build_scanline_fixture.py``).
+   Ground truth comes from the game's fixed time base: every seal-bar pixel transition lands exactly
+   on the pc_1080p LUT lower bound, on a grid of 10 video frames per logic frame at 0.2x, 2 at 1X
+   and 1 at 2X.
+2. ``paused_costbar_scenes.json``: reading-level rows from real-device ArkAutoplay clock logs.
+"""
+
+from __future__ import annotations
+
+import base64
+import gzip
+import json
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from ark_costruler.config import resolve_profile
+from ark_costruler.core import clock as clock_mod
+from ark_costruler.core.clock import OrangeClock
+from ark_costruler.core.engine import RulerEngine
+from ark_costruler.types import Direction, Frame, Rect
+
+DATA = Path(__file__).parent / "data"
+
+
+def _make_clock(profile_name: str) -> OrangeClock:
+    profile = resolve_profile(profile_name)
+    lut, alt = RulerEngine._load_profile_luts(profile)
+    return OrangeClock(profile, lut=lut, alt_lut=alt)
+
+
+def replay_scanlines(path: Path, segment: str = "full") -> dict[int, object]:
+    """Replay a scanline fixture; return ``{video_frame: ClockReading}``."""
+    with gzip.open(path, "rt", encoding="utf-8") as fh:
+        fx = json.load(fh)
+    rows = [base64.b64decode(r) for r in fx["rows"]]
+    roi_ids = {tuple(r): i for i, r in enumerate(fx["rois"])}
+    seg = next(s for s in fx["segments"] if s["name"] == segment)
+    clock = _make_clock(fx["profile"])
+    out: dict[int, object] = {}
+    for offset, used in enumerate(seg["frames"]):
+        vf = seg["start_vf"] + offset
+
+        def sampler(roi: Rect, _used=used, _vf=vf) -> list[tuple[int, int, int]]:
+            key = str(roi_ids.get((roi.x, roi.y, roi.width, roi.height), -1))
+            if key not in _used:
+                raise AssertionError(f"vf {_vf}: clock sampled unrecorded ROI {roi}")
+            raw = rows[_used[key]]
+            return [(raw[i], raw[i + 1], raw[i + 2]) for i in range(0, len(raw), 3)]
+
+        frame = Frame(width=fx["width"], height=fx["height"], timestamp_s=vf / fx["fps"], row_sampler=sampler)
+        out[vf] = clock.tick(frame)
+    return out
+
+
+class GlobalClientRecording(unittest.TestCase):
+    """Global client 1920x1080 recording: 1X, 2X, 0.2x and 7 pauses (entry offset 540 -> F = oc - 540)."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.readings = replay_scanlines(DATA / "global_pc_1080p_scanlines.json.gz")
+
+    def frames(self, a: int, b: int) -> list[int | None]:
+        return [self.readings[v].total_frame for v in range(a, b)]
+
+    def assert_truth(self, a: int, b: int, truth) -> None:
+        bad = [(v, self.readings[v].total_frame, truth(v)) for v in range(a, b) if self.readings[v].total_frame != truth(v)]
+        self.assertEqual(bad, [], f"vf {a}-{b - 1}: (vf, read, truth)")
+
+    def test_never_goes_backwards(self) -> None:
+        seq = [f for f in self.frames(0, 2052) if f is not None]
+        self.assertEqual([(i, a, b) for i, (a, b) in enumerate(zip(seq, seq[1:])) if b < a], [])
+
+    def test_pause_onset_on_a_two_frame_capture_step_is_not_stale(self) -> None:
+        # vf 570: 2X pause lands right as the capture skips a logic frame (seal 540 -> 542 px, oc 820 -> 823).
+        # The whole 1.4 s pause must read the true paused frame (px 542 = oc 823..824 -> F 283..284).
+        paused = [v for v in range(570, 655) if self.readings[v].is_paused]
+        self.assertGreater(len(paused), 80)
+        self.assertEqual({self.readings[v].total_frame for v in paused} - {283, 284}, set())
+        self.assertEqual(len({self.readings[v].total_frame for v in paused}), 1)
+        # And leaving the pause does not jump: 2X truth resumes at vf 657 = oc 825 (F 285).
+        self.assert_truth(657, 717, lambda v: 285 + (v - 657))
+
+    def test_slow_motion_0p2x_tracks_every_logic_frame(self) -> None:
+        # 0.2x: one logic frame per 10 video frames; px 701 -> 702 at vf 1299 = oc 1067 (F 527).
+        truth = lambda v: 527 + (v - 1299) // 10  # noqa: E731
+        # Before this fix, 2-frame pixels held their first frame for 20 video frames then jumped +2
+        # (72 of 561 frames late). Once the slow cadence is established (3 seal commits after the
+        # unpause at vf 1294, i.e. from vf 1329) every logic frame must show; the only tolerated
+        # misses are isolated one-tick +-1 boundary jitter where the recording's frame edge lands one
+        # capture tick off the ideal 10-tick grid.
+        errs = {v: self.readings[v].total_frame - truth(v) for v in range(1329, 1860)}
+        bad = {v: e for v, e in errs.items() if e != 0}
+        self.assertTrue(all(abs(e) == 1 for e in bad.values()), bad)
+        self.assertFalse(any(v + 1 in bad for v in bad), f"multi-tick error run: {bad}")
+        self.assertLessEqual(len(bad), 4, bad)
+        # Warm-up (only 2 commits since unpausing): the old hold-then-jump remains, by design.
+        self.assert_truth(1299, 1319, truth)
+
+    def test_1x_and_2x_stay_exact(self) -> None:
+        self.assert_truth(203, 264, lambda v: 145 + (v - 203) // 2)  # 1X
+        self.assert_truth(657, 717, lambda v: 285 + (v - 657))  # 2X
+
+    def test_other_pauses_hold_the_seal_frame(self) -> None:
+        for start, frame in ((150, 144), (265, 176), (481, 245), (792, 415), (955, 526), (1860, 583)):
+            held = {self.readings[v].total_frame for v in range(start + 2, start + 40) if self.readings[v].is_paused}
+            self.assertEqual(held, {frame}, f"pause at vf {start}")
+
+
+def feed(rows, height, cycle=0, direction="rising"):
+    """Replay reading-level rows ``[t0, t1, n, paused, cb_px, cands, F, cursor]``; return [(F, note)].
+
+    The first sample seeds an already-synced anchor (port of ArkAutoplay tests/test_clock_guard.feed).
+    """
+    profile = resolve_profile("pc_1440p" if height == 1440 else "pc_1080p")
+    lut, alt = RulerEngine._load_profile_luts(profile)
+    clock = OrangeClock(profile, lut=lut, alt_lut=alt)
+    cur: dict[str, list] = {}
+    total = clock.active_cost_roi.width
+    out: list[tuple[int | None, str]] = []
+    clock.costbar._measure_white_px = lambda _f: (cur["r"][4], total)
+    clock.battle_detector = SimpleNamespace(
+        detect=lambda *_a, **_k: SimpleNamespace(in_battle=True, is_paused=bool(cur["r"][3]))
+    )
+    clock.cursor_subpixel = SimpleNamespace(
+        reset=lambda: None,
+        observe_plateau=lambda *_a, **_k: SimpleNamespace(shifted_right=bool(cur["r"][7]) if len(cur["r"]) > 7 else False),
+    )
+    with mock.patch.object(clock_mod, "extract_row_rgb", lambda *_a, **_k: []), mock.patch.object(
+        clock_mod, "extract_candidates", lambda *_a, **_k: list(cur["r"][5])
+    ):
+        for r in rows:
+            for k in range(r[2]):
+                cur["r"] = r
+                t = r[0] + (r[1] - r[0]) * (k / (r[2] - 1) if r[2] > 1 else 0.0)
+                if not out:
+                    d, s = Direction(direction), clock.solver
+                    s.fsm.direction, s.fsm.cycle, s.fsm.last_fill_px = d, cycle, r[5][0]
+                    s._commit(s._make_solution(r[5][0], d, cycle))
+                    clock.latest_frame = clock._last_master_frame = s.current_total_frame
+                    clock._seen_valid_fill_this_battle = clock._was_in_battle = True
+                    clock._last_timestamp_s, clock.costbar._last_white_px = t, r[4]
+                    out.append((clock.latest_frame, "start"))
+                    continue
+                x = clock.tick(Frame(width=height * 16 // 9, height=height, timestamp_s=t, row_sampler=lambda _roi: []))
+                out.append((x.total_frame, x.note))
+    return out
+
+
+class PausedCostBarAssist(unittest.TestCase):
+    """Real-device ArkAutoplay logs (pc_1080p, 2026-12-17)."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.scenes = json.loads((DATA / "paused_costbar_scenes.json").read_text(encoding="utf-8"))
+
+    def play(self, name):
+        sc = self.scenes[name]
+        recorded = [r[6] for r in sc["rows"] for _ in range(r[2])]
+        return feed(sc["rows"], sc["height"], sc["cycle"], sc["direction"]), recorded
+
+    def test_card_dragged_over_the_cost_bar_long_after_pausing_is_not_a_frame(self) -> None:
+        for name in ("pause_drag_a", "pause_drag_b", "pause_drag_c"):
+            got, recorded = self.play(name)
+            frames = [f for f, _ in got]
+            self.assertEqual(recorded[-1], 3217, name)  # what the old clock counted on device
+            self.assertEqual(frames[-1], 3216, name)
+            self.assertEqual(frames, [min(f, 3216) for f in recorded], name)  # identical elsewhere
+
+    def test_the_frame_a_step_ends_on_is_still_counted(self) -> None:
+        got, recorded = self.play("step_pause_assist")
+        self.assertEqual([f for f, _ in got], recorded)
+        self.assertIn("costbar_assist_plateau", [n for _, n in got])
+
+
+if __name__ == "__main__":
+    unittest.main()
