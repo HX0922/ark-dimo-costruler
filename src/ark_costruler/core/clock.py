@@ -124,6 +124,9 @@ class OrangeClock:
         self._seen_valid_fill_this_battle: bool = False
         self._was_in_battle: bool = False
         self._last_timestamp_s: float | None = None
+        # Wall time of in-battle ticks that never reached the solver (debounced HUD flashes);
+        # handed to the next solver.observe so its time-since-sync stays true wall time.
+        self._solver_unseen_s: float = 0.0
         self._last_master_frame: int | None = None
         self._secondary_assist_frames: int = 0
         self._plateau_assist_frames: int = 0
@@ -148,6 +151,7 @@ class OrangeClock:
         self._seen_valid_fill_this_battle = False
         self._was_in_battle = False
         self._last_timestamp_s = None
+        self._solver_unseen_s = 0.0
         self._last_master_frame = None
         self._secondary_assist_frames = 0
         self._plateau_assist_frames = 0
@@ -289,6 +293,12 @@ class OrangeClock:
             return self._configured_hz, min(dt, 10.0)
         return 1.0 / dt, dt
 
+    def _take_solver_dt(self, dt_s: float) -> float:
+        """This tick's dt plus any in-battle time the solver did not observe."""
+        total = dt_s + self._solver_unseen_s
+        self._solver_unseen_s = 0.0
+        return total
+
     def tick(self, frame: Frame) -> ClockReading:
         """Advance the clock by one captured frame and return the authoritative reading."""
         hz, dt_s = self._estimate_hz_and_dt(frame.timestamp_s)
@@ -390,6 +400,8 @@ class OrangeClock:
 
         master = native_ok and state.in_battle and self._seen_valid_fill_this_battle
         if not master:
+            if self._seen_valid_fill_this_battle:
+                self._solver_unseen_s += max(0.0, dt_s)
             cb = self.costbar.read(frame)
             self.latest_frame = cb.estimated_subframe
             reason = "non_native_resolution" if not native_ok else "seal_not_seen_yet"
@@ -413,7 +425,7 @@ class OrangeClock:
                 hz=hz,
                 allow_paused_trough_step=(cb.step_frames > 0),
                 hint_frame=self.latest_frame,
-                dt_s=dt_s,
+                dt_s=self._take_solver_dt(dt_s),
                 hint_tracking=self._hint_tracking(frame.timestamp_s),
             )
             if step.committed and step.total_frame is not None and not step.frozen:
@@ -488,7 +500,7 @@ class OrangeClock:
             hz=hz,
             allow_paused_trough_step=(cb_pre is not None and cb_pre.step_frames > 0),
             hint_frame=self.latest_frame,
-            dt_s=dt_s,
+            dt_s=self._take_solver_dt(dt_s),
             hint_tracking=self._hint_tracking(frame.timestamp_s),
             paused_motion_ok=paused_motion_ok,
         )
@@ -615,7 +627,7 @@ class OrangeClock:
                         self.latest_frame += step_add
                         self._secondary_assist_frames += step_add
                         note = "costbar_assist_trough"
-                elif step.note in ("unpaused_zero_delta_hold", "paused_hold"):
+                elif step.note in ("unpaused_zero_delta_hold", "synced_overshoot_hold", "paused_hold"):
                     plateau_span = (
                         self.lut.rising_plateau_span(step.selected_px)
                         if (step.selected_px is not None and step.direction != Direction.FALLING)
@@ -645,7 +657,11 @@ class OrangeClock:
                             self._secondary_assist_frames += 1
                             self._plateau_assist_frames += 1
                             note = "costbar_assist_plateau"
-                        elif not state.is_paused and step.note == "unpaused_zero_delta_hold" and self._cadence:
+                        elif (
+                            not state.is_paused
+                            and step.note in ("unpaused_zero_delta_hold", "synced_overshoot_hold")
+                            and self._cadence
+                        ):
                             period = self._cadence_period_s(hz)
                             t_commit, f_commit = self._cadence[-1]
                             due = t_commit + (self._plateau_assist_frames + 1) * period if period else None

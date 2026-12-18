@@ -297,3 +297,50 @@ class PausedCostBarAssist(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SealOverReadBeforeOcclusion(unittest.TestCase):
+    """ArkAutoplay device log 2026-12-19 03:54:36 (pc_1080p): a 2 px seal over-read 17 ms after a step,
+    then occlusion bridged by the DP bar, then a re-anchor that stepped the frame back by 3."""
+
+    def test_no_step_back_and_on_time(self) -> None:
+        sc = json.loads((DATA / "seal_overshoot_trace_1080p.json").read_text(encoding="utf-8"))
+        rows = sc["rows"]
+        got = [f for f, _ in feed(rows, sc["height"], sc["start"]["cyc"], sc["start"]["dir"])]
+        idx = [i for i, r in enumerate(rows) for _ in range(r[2])]
+        self.assertTrue(all(b >= a for a, b in zip(got, got[1:])), "frame stepped back")
+        at = {r[0]: g for g, i in zip(got, idx) for r in [rows[i]]}
+        self.assertEqual(at[15599.995], 1103)
+        self.assertEqual(at[15600.0122], 1103)  # 294 px (oc 446) cannot be reached 17 ms after oc 443
+        self.assertEqual(at[15600.0959], 1106)  # ~0.1 s later at 30 frames/s
+        self.assertEqual(got[-1], rows[-1][6])  # back in step with the device afterwards
+        recorded = [r[6] for r in rows for _ in range(r[2])]
+        cut = idx.index(next(i for i, r in enumerate(rows) if r[0] == 15600.0122))
+        self.assertEqual(got[:cut], recorded[:cut])  # unchanged before the over-read
+
+
+class SyncedStepPhysicsGate(unittest.TestCase):
+    """Synced tracking refuses an advance larger than wall time since the anchor allows."""
+
+    def _solver(self):
+        profile = resolve_profile("pc_1080p")
+        lut, alt = RulerEngine._load_profile_luts(profile)
+        s = OrangeClock(profile, lut=lut, alt_lut=alt).solver
+        s.fsm.direction, s.fsm.cycle, s.fsm.last_fill_px = Direction.RISING, 0, 291
+        s._commit(s._make_solution(291, Direction.RISING, 0))
+        r = s.observe([292], is_paused=False, dt_s=1 / 60)  # synced step to oc 443, a 1-frame pixel
+        assert (r.oc, r.note) == (443, "synced_advance"), r
+        return s
+
+    def test_over_read_is_held_then_accepted_when_time_allows(self) -> None:
+        s = self._solver()
+        r = s.observe([294], is_paused=False, dt_s=1 / 60)
+        self.assertEqual((r.oc, r.note), (443, "synced_overshoot_hold"))
+        r = s.observe([294], is_paused=False, dt_s=1 / 60)  # 33 ms: 2 frames + jitter
+        self.assertEqual((r.oc, r.note), (446, "synced_advance"))
+
+    def test_plateau_slack_and_normal_steps(self) -> None:
+        s = self._solver()
+        self.assertEqual(s.observe([293], is_paused=False, dt_s=1 / 60).oc, 444)
+        # 293 spans oc 444-445: truth may already be 445, so 446 one tick later is fine
+        self.assertEqual(s.observe([294], is_paused=False, dt_s=1 / 60).note, "synced_advance")

@@ -24,6 +24,10 @@ PAUSE_ONSET_GRACE_TICKS = 2
 REANCHOR_AHEAD_BASE = 6
 REANCHOR_AHEAD_SLOPE = 0.10
 REANCHOR_AHEAD_INSIST_S = 1.5
+# Synced-step wall-clock gate: game logic never exceeds ~65 fps (2x speed); one extra frame
+# covers capture-timestamp jitter on top of the anchor pixel's own plateau width.
+SYNC_PHYS_FPS = 65.0
+SYNC_PHYS_JITTER_FRAMES = 1
 
 
 def max_forward_for(hz: float) -> int:
@@ -576,6 +580,24 @@ class MonotonicSolver:
                     best = cand
         return best
 
+    def _synced_step_too_fast(self, cand: TentativeSolution, *, is_paused: bool) -> bool:
+        """True when an unpaused synced advance exceeds wall-clock physics since the anchor.
+
+        Bound = frames the anchor pixel itself spans beyond its first frame (truth may already
+        sit at the plateau's end) + ``SYNC_PHYS_FPS`` x unpaused time since sync + jitter.
+        Only applies with real timestamps and outside pauses (paused T-steps keep their own gates).
+        """
+        if is_paused or not self._has_wall_clock or self._anchor_fill_px is None:
+            return False
+        if self._paused_since_sync_s > 0.0:
+            return False
+        if self.fsm.direction == Direction.FALLING or not cand.rising:
+            slack = 1
+        else:
+            slack = self.lut.rise_pixel_span(self._anchor_fill_px) - 1
+        room = slack + int(self._unpaused_since_sync_s * SYNC_PHYS_FPS) + SYNC_PHYS_JITTER_FRAMES
+        return cand.delta > room
+
     def _keep_last(self, note: str) -> SolverStepResult:
         return SolverStepResult(
             total_frame=self._anchor_frame,
@@ -780,6 +802,7 @@ class MonotonicSolver:
         # static/jump candidate in _pending_latest can never block a genuine 1-frame step.
         if not self._lost_sync:
             best_synced: TentativeSolution | None = None
+            overshoot = False
             for raw_fill in candidates:
                 for cand in self._solve_tentative(raw_fill, allow_cross_phase=False):
                     if not self._gate_trajectory_consistent(
@@ -791,8 +814,28 @@ class MonotonicSolver:
                     )
                     if cand.delta < 0 or cand.delta > eff_cap:
                         continue
+                    if cand.delta > 0 and self._synced_step_too_fast(cand, is_paused=is_paused):
+                        overshoot = True
+                        continue
                     if self._is_better(cand, best_synced, is_paused=is_paused):
                         best_synced = cand
+
+            if best_synced is None and overshoot:
+                # The only readings that fit synced tracking claim more frames than could have
+                # elapsed since the anchor (a 1-2 px over-read at a VFX/occlusion edge). Hold the
+                # anchor without dropping sync; the reading is accepted once time catches up.
+                return SolverStepResult(
+                    total_frame=self._anchor_frame,
+                    oc=self._anchor_oc,
+                    cycle=self.fsm.cycle,
+                    direction=self.fsm.direction,
+                    selected_px=self._anchor_fill_px,
+                    committed=False,
+                    frozen=False,
+                    net_advance=self.net_advance,
+                    ticks_since_sync=self._ticks_since_sync,
+                    note="synced_overshoot_hold",
+                )
 
             if best_synced is not None:
                 self._traj_last_fill = best_synced.fill_px
