@@ -220,6 +220,23 @@ class OrangeClock:
             return False
         return self.costbar.mean_px_per_frame is not None or self.costbar.estimated_px_per_frame is not None
 
+    def _paused_occlusion_step_ok(self, cb, is_paused: bool) -> bool:
+        """A DP-bar step may bridge a hidden seal bar while paused only at the pause onset.
+
+        Step mode (T-step / 逐帧) advances one game frame and re-pauses within the same capture
+        tick, so the pause flag and the step arrive together. Later in a pause the bar does not
+        move; a change then is a card or effect over it. A wrap counts only from (almost) full.
+        """
+        if not is_paused:
+            return True
+        if cb.step_frames != 1 or self._paused_run_s > PAUSED_PLATEAU_ASSIST_S:
+            return False  # a step re-pauses after exactly one game frame
+        if cb.wrapped:
+            rate = self.costbar.mean_px_per_frame or self.costbar.estimated_px_per_frame or 1.0
+            near = max(6, int(3 * rate + 0.999))
+            return cb.prev_px is not None and cb.prev_px >= cb.total_px - near
+        return True
+
     def _note_cb_step(self, cb, timestamp_s: float) -> None:
         if cb is not None and cb.step_frames > 0:
             self._last_cb_step_ts = timestamp_s
@@ -375,7 +392,7 @@ class OrangeClock:
                         self.latest_frame += step_add
                         self._secondary_assist_frames += step_add
                         note = "costbar_assist_trough"
-                elif not state.is_paused:
+                elif self._paused_occlusion_step_ok(cb, state.is_paused):
                     self.latest_frame += cb.step_frames
                     self._secondary_assist_frames += cb.step_frames
                     self._flaky = True
@@ -417,8 +434,11 @@ class OrangeClock:
                 )
             )
         )
+        paused_motion_ok = state.is_paused and not near_trough_paused and self.costbar.moved_since_last(frame)
         cb_pre = self.costbar.observe_step(frame) if near_trough_paused else None
         self._note_cb_step(cb_pre, frame.timestamp_s)
+        if cb_pre is not None:
+            paused_motion_ok = cb_pre.step_frames > 0
         step = self.solver.observe(
             candidates,
             is_paused=state.is_paused,
@@ -427,6 +447,7 @@ class OrangeClock:
             hint_frame=self.latest_frame,
             dt_s=dt_s,
             hint_tracking=self._hint_tracking(frame.timestamp_s),
+            paused_motion_ok=paused_motion_ok,
         )
         if (
             step.note == "initial_lock"
@@ -537,7 +558,9 @@ class OrangeClock:
             costbar_px = cb.white_px if cb.total_px > 0 else None
             if self.latest_frame is not None:
                 if step.frozen:
-                    if cb.step_frames > 0 and (not state.is_paused or step.note == "reanchor_pending"):
+                    if cb.step_frames > 0 and (
+                        step.note == "reanchor_pending" or self._paused_occlusion_step_ok(cb, state.is_paused)
+                    ):
                         # Master occluded or reanchor_pending without strong lock: bridge with white DP bar & mark Flaky
                         self.latest_frame += cb.step_frames
                         self._secondary_assist_frames += cb.step_frames

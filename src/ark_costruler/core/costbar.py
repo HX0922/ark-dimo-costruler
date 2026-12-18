@@ -19,6 +19,7 @@ class CostBarReading:
     delta_px: int = 0
     wrapped: bool = False
     step_frames: int = 0
+    prev_px: int | None = None
 
 
 class CostBarFallback:
@@ -121,6 +122,13 @@ class CostBarFallback:
             wrapped=wrapped,
         )
 
+    def moved_since_last(self, frame: Frame) -> bool:
+        """Whether the white bar differs from the last observed tick (read-only, no state change)."""
+        if self._last_white_px is None:
+            return False
+        white_px, total_px = self._measure_white_px(frame)
+        return total_px > 0 and white_px != self._last_white_px
+
     def observe_step(
         self,
         frame: Frame,
@@ -211,5 +219,6 @@ class CostBarFallback:
             estimated_subframe=self._dp_wraps * self.frames_per_dp + int(round(ratio * self.frames_per_dp)),
             delta_px=delta_px,
             wrapped=wrapped,
+            prev_px=prev_px,
             step_frames=step_frames,
         )

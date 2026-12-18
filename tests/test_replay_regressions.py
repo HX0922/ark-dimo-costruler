@@ -185,6 +185,40 @@ class DriftingDamageNumbers(unittest.TestCase):
             self.assertLessEqual(abs(got[-1] - seal), lut.rise_pixel_span(last_px), name)
 
 
+class StepPauseUnderOcclusion(unittest.TestCase):
+    """Stepping frame by frame while the seal bar is hidden: each step ends in a pause."""
+
+    def test_explosion_over_the_seal_bar_counts_every_step(self) -> None:
+        scenes = json.loads((DATA / "seal_occlusion_scenes.json").read_text(encoding="utf-8"))
+        for name in ("blast_1440p", "blast_1080p"):
+            sc = scenes[name]
+            got = [f for f, _ in feed(sc["rows"], sc["height"], sc["cycle"], sc["direction"])]
+            recorded = [r[6] for r in sc["rows"] for _ in range(r[2])]
+            self.assertEqual(got[-1], recorded[-1], name)  # 3717, bar visible again
+            steps = [b - a for a, b in zip(got, got[1:])]
+            self.assertEqual((min(steps), max(steps)), (0, 1), name)  # old clock: one +3 catch-up
+
+    def test_cost_bar_wrapping_to_zero_as_the_step_pauses(self) -> None:
+        # Audit A06 (ArkAutoplay 2026-12-13): the bar fills up and restarts on the very tick the step
+        # re-pauses, with the seal bar hidden. That is one frame; a bar far from full vanishing is not.
+        for height in (1080, 1440):
+            profile = resolve_profile("pc_1440p" if height == 1440 else "pc_1080p")
+            full = profile.cost_bar_roi.width
+            lut, _ = RulerEngine._load_profile_luts(profile)
+            px = min(range(1, lut.full_px), key=lambda p: abs(lut.lookup(p, Direction.RISING) - 600))
+
+            def play(*stop: int, before: int = full - 4) -> list[int]:
+                rows = [(0.0, 0.1, 6, 0, before, [px]), (0.12, 0.2, 5, 0, before, [])]
+                rows += [(0.22 + 0.1 * i, 0.3 + 0.1 * i, 5, 1, cb, []) for i, cb in enumerate(stop)]
+                return [f for f, _ in feed(rows, height)]
+
+            start = play(full - 4)[0]
+            self.assertEqual(play(full - 4)[-1], start, height)
+            self.assertEqual(play(0)[-1], start + 1, height)
+            self.assertEqual(play(1)[-1], start + 1, height)
+            self.assertEqual(play(0, before=int(full * 0.83))[-1], start, height)
+
+
 class PausedCostBarAssist(unittest.TestCase):
     """Real-device ArkAutoplay logs (pc_1080p, 2026-12-17)."""
 

@@ -111,6 +111,8 @@ class MonotonicSolver:
         self._paused_run_ticks: int = 0
         self._paused_run_s: float = 0.0
         self._hint_tracking: bool = False
+        self._obs_paused: bool = False
+        self._paused_motion_ok: bool = False
         self._pending_age_s: float = 0.0
 
         # Tentative re-anchor accumulator
@@ -399,6 +401,23 @@ class MonotonicSolver:
             self._pending_distinct_px = 1
             self._pending_stall_ticks = 0
             self._pending_crossed_peak = False
+        elif (
+            best.total_frame > self._pending_latest.total_frame
+            and self._obs_paused
+            and not self.pause_onset_grace_active
+            and not self._paused_motion_ok
+        ):
+            # The game is paused (past the step-onset grace) and the white DP bar stood still: the
+            # seal bar cannot have advanced, so a branch that keeps moving is an effect or particle
+            # drifting over it. Restart from here. (A held-pause T-step moves both bars together.)
+            self._pending_age_s = 0.0
+            self._pending_start_frame = best.total_frame
+            self._pending_start_fill = best.fill_px
+            self._pending_latest = best
+            self._pending_rising = best.rising
+            self._pending_distinct_px = 1
+            self._pending_stall_ticks = 0
+            self._pending_crossed_peak = False
         elif best.total_frame >= self._pending_latest.total_frame:
             prev_latest = self._pending_latest
             if best.total_frame == prev_latest.total_frame:
@@ -659,6 +678,7 @@ class MonotonicSolver:
         hint_frame: int | None = None,
         dt_s: float = 0.0,
         hint_tracking: bool = False,
+        paused_motion_ok: bool = False,
     ) -> SolverStepResult:
         """Process one tick's multi-candidate right edges and return the monotonic frame reading.
 
@@ -667,6 +687,8 @@ class MonotonicSolver:
         """
         self._ticks_since_sync += 1
         self._hint_tracking = hint_tracking
+        self._obs_paused = is_paused
+        self._paused_motion_ok = paused_motion_ok
         if self._pending_latest is not None:
             self._pending_age_s += max(0.0, min(dt_s, 1.0))
         if is_paused:
