@@ -167,6 +167,24 @@ class RunningTwoXOcclusion(unittest.TestCase):
         self.assertLessEqual(max(steps), 3)  # 2X at ~60 Hz: at most 3 logic frames per capture
 
 
+class DriftingDamageNumbers(unittest.TestCase):
+    """pc_1440p device logs: orange damage numbers over the seal bar, edge creeping right like a bar."""
+
+    def test_damage_numbers_are_not_taken_for_the_seal_bar(self) -> None:
+        scenes = json.loads((DATA / "seal_occlusion_scenes.json").read_text(encoding="utf-8"))
+        profile = resolve_profile("pc_1440p")
+        lut, _ = RulerEngine._load_profile_luts(profile)
+        for name, wrong_end in (("digits_a", 2143), ("digits_b", 3879)):
+            sc = scenes[name]
+            got = [f for f, _ in feed(sc["rows"], sc["height"], sc["cycle"], sc["direction"])]
+            recorded = [r[6] for r in sc["rows"] for _ in range(r[2])]
+            self.assertEqual(recorded[-1], wrong_end, name)  # what the old clock read on device
+            self.assertLessEqual(max(b - a for a, b in zip(got, got[1:])), 2, name)
+            last_px = sc["rows"][-1][5][0]  # bar visible again, single candidate
+            seal = sc["cycle"] * lut.period_frames + lut.lookup(last_px, Direction.RISING) - lut.entry_offset
+            self.assertLessEqual(abs(got[-1] - seal), lut.rise_pixel_span(last_px), name)
+
+
 class PausedCostBarAssist(unittest.TestCase):
     """Real-device ArkAutoplay logs (pc_1080p, 2026-12-17)."""
 

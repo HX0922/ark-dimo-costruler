@@ -129,6 +129,7 @@ class OrangeClock:
         self._out_of_battle_s: float = 0.0
         self._paused_run_s: float = 0.0
         self._last_commit_ts: float | None = None
+        self._last_cb_step_ts: float | None = None
         self._cadence: deque[tuple[float, int]] = deque(maxlen=6)
 
     def reset_battle(self) -> None:
@@ -150,6 +151,7 @@ class OrangeClock:
         self._out_of_battle_s = 0.0
         self._paused_run_s = 0.0
         self._last_commit_ts = None
+        self._last_cb_step_ts = None
         self._cadence.clear()
 
     @property
@@ -211,6 +213,16 @@ class OrangeClock:
         if any(abs(t - (t0 + (f - f0) * period)) > tol for t, f in self._cadence):
             return None
         return period
+
+    def _hint_tracking(self, timestamp_s: float) -> bool:
+        """The DP bar has a learned rate and stepped within 0.3 s: latest_frame is a live bridge."""
+        if self._last_cb_step_ts is None or timestamp_s - self._last_cb_step_ts > 0.3:
+            return False
+        return self.costbar.mean_px_per_frame is not None or self.costbar.estimated_px_per_frame is not None
+
+    def _note_cb_step(self, cb, timestamp_s: float) -> None:
+        if cb is not None and cb.step_frames > 0:
+            self._last_cb_step_ts = timestamp_s
 
     def _estimate_hz_and_dt(self, timestamp_s: float) -> tuple[float, float]:
         if self._last_timestamp_s is None:
@@ -334,6 +346,7 @@ class OrangeClock:
             # observe the bottom-right white DP bar first so a 33ms T-step pulse that
             # already re-paused can still advance smoothly across the 3-frame empty trough.
             cb = self.costbar.observe_step(frame)
+            self._note_cb_step(cb, frame.timestamp_s)
             step = self.solver.observe(
                 (),
                 is_paused=state.is_paused,
@@ -341,6 +354,7 @@ class OrangeClock:
                 allow_paused_trough_step=(cb.step_frames > 0),
                 hint_frame=self.latest_frame,
                 dt_s=dt_s,
+                hint_tracking=self._hint_tracking(frame.timestamp_s),
             )
             if step.committed and step.total_frame is not None and not step.frozen:
                 self._last_master_frame = step.total_frame
@@ -404,6 +418,7 @@ class OrangeClock:
             )
         )
         cb_pre = self.costbar.observe_step(frame) if near_trough_paused else None
+        self._note_cb_step(cb_pre, frame.timestamp_s)
         step = self.solver.observe(
             candidates,
             is_paused=state.is_paused,
@@ -411,6 +426,7 @@ class OrangeClock:
             allow_paused_trough_step=(cb_pre is not None and cb_pre.step_frames > 0),
             hint_frame=self.latest_frame,
             dt_s=dt_s,
+            hint_tracking=self._hint_tracking(frame.timestamp_s),
         )
         if (
             step.note == "initial_lock"
@@ -503,6 +519,7 @@ class OrangeClock:
                 cb_step = cb_pre
             else:
                 cb_step = self.costbar.observe_step(frame, master_committed_delta=master_delta)
+                self._note_cb_step(cb_step, frame.timestamp_s)
             costbar_px = cb_step.white_px if cb_step.total_px > 0 else None
             # Seed cursor sub-pixel phase immediately on landing at any rising plateau pixel
             if (
@@ -516,6 +533,7 @@ class OrangeClock:
                 self.cursor_subpixel.reset()
         else:
             cb = cb_pre if cb_pre is not None else self.costbar.observe_step(frame)
+            self._note_cb_step(cb, frame.timestamp_s)
             costbar_px = cb.white_px if cb.total_px > 0 else None
             if self.latest_frame is not None:
                 if step.frozen:

@@ -17,6 +17,14 @@ CONFIRM_ADVANCE = 8
 PAUSE_ONSET_GRACE_S = 0.05
 PAUSE_ONSET_GRACE_TICKS = 2
 
+# While the seal bar is hidden and the white DP bar is actively bridging (``hint_tracking``), an
+# unverified re-anchor far ahead of the bridged frame is more likely an orange damage number whose
+# edge creeps right like a bar (+18 / +22 frames on pc_1440p device logs) than the real bar. Refuse it
+# unless the same branch keeps moving consistently for REANCHOR_AHEAD_INSIST_S.
+REANCHOR_AHEAD_BASE = 6
+REANCHOR_AHEAD_SLOPE = 0.10
+REANCHOR_AHEAD_INSIST_S = 1.5
+
 
 def max_forward_for(hz: float) -> int:
     """Sampling-rate adaptive max logic frames allowed per tick during normal rising."""
@@ -102,6 +110,8 @@ class MonotonicSolver:
         self._paused_anchor_hits: int = 0
         self._paused_run_ticks: int = 0
         self._paused_run_s: float = 0.0
+        self._hint_tracking: bool = False
+        self._pending_age_s: float = 0.0
 
         # Tentative re-anchor accumulator
         self._pending_start_frame: int | None = None
@@ -168,6 +178,7 @@ class MonotonicSolver:
         self._pending_miss_ticks = 0
         self._pending_stall_ticks = 0
         self._pending_crossed_peak = False
+        self._pending_age_s = 0.0
 
     def _to_total_frame(self, oc: int, cycle: int) -> int:
         return cycle * self.lut.period_frames + oc - self.lut.entry_offset
@@ -412,6 +423,7 @@ class MonotonicSolver:
             self._pending_rising = best.rising
         else:
             # Non-monotonic drop inside pending branch -> restart
+            self._pending_age_s = 0.0
             self._pending_start_frame = best.total_frame
             self._pending_start_fill = best.fill_px
             self._pending_latest = best
@@ -439,7 +451,19 @@ class MonotonicSolver:
         )
         min_distinct = min(3, max(2, self.confirm_advance))
         normal_lock = self.net_advance >= self.confirm_advance and self._pending_distinct_px >= min_distinct
-        return normal_lock or fast_peak_lock or fast_falling_lock or fast_hint_lock
+        locked = normal_lock or fast_peak_lock or fast_falling_lock or fast_hint_lock
+        if locked and not fast_hint_lock and self._reanchor_too_far_ahead(best, hint_frame):
+            return False
+        return locked
+
+    def _reanchor_too_far_ahead(self, best: TentativeSolution, hint_frame: int | None) -> bool:
+        if not self._hint_tracking or hint_frame is None or self._anchor_frame is None:
+            return False
+        if self._pending_age_s >= REANCHOR_AHEAD_INSIST_S:
+            return False
+        bridged = max(0, hint_frame - self._anchor_frame)
+        tol = REANCHOR_AHEAD_BASE + REANCHOR_AHEAD_SLOPE * bridged
+        return best.total_frame - hint_frame > tol
 
     def _tight_for(self, cand: TentativeSolution, *, is_paused: bool) -> bool:
         """Paused or falling candidates use the tight cap, except a rising read on the pause-onset tick."""
@@ -634,9 +658,17 @@ class MonotonicSolver:
         allow_paused_trough_step: bool = False,
         hint_frame: int | None = None,
         dt_s: float = 0.0,
+        hint_tracking: bool = False,
     ) -> SolverStepResult:
-        """Process one tick's multi-candidate right edges and return the monotonic frame reading."""
+        """Process one tick's multi-candidate right edges and return the monotonic frame reading.
+
+        ``hint_tracking``: ``hint_frame`` is being actively bridged by a live secondary source
+        (white DP bar stepping at a learned rate), so it can veto far-ahead unverified re-anchors.
+        """
         self._ticks_since_sync += 1
+        self._hint_tracking = hint_tracking
+        if self._pending_latest is not None:
+            self._pending_age_s += max(0.0, min(dt_s, 1.0))
         if is_paused:
             self._paused_run_ticks += 1
             self._paused_run_s += max(0.0, dt_s)
