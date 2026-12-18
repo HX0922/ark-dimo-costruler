@@ -41,12 +41,31 @@ class CostBarFallback:
         self._last_ratio: float | None = None
         self._last_white_px: int | None = None
         self._px_per_frame_samples: deque[float] = deque(maxlen=24)
+        self._frame_carry: float = 0.0
+        # Unbiased slow-bar rate: white px gained between seal commits / seal frames committed
+        # (the median above only samples commits where the bar moved, so it reads >= 1 px/frame
+        # for a 0.7 px/frame bar).
+        self._px_since_commit: int = 0
+        self._rate_pairs: deque[tuple[int, int]] = deque(maxlen=24)
+        self._zero_px_run_frames: int = 0
 
     def reset(self) -> None:
         self._dp_wraps = 0
         self._last_ratio = None
         self._last_white_px = None
         self._px_per_frame_samples.clear()
+        self._frame_carry = 0.0
+        self._px_since_commit = 0
+        self._rate_pairs.clear()
+        self._zero_px_run_frames = 0
+
+    @property
+    def mean_px_per_frame(self) -> float | None:
+        """Ratio-of-sums white-bar rate over recent seal commits (None until >= 12 frames seen)."""
+        frames = sum(f for _, f in self._rate_pairs)
+        if sum(1 for px, _ in self._rate_pairs if px > 0) < 3 or frames < 12:
+            return None
+        return sum(px for px, _ in self._rate_pairs) / frames
 
     @property
     def estimated_px_per_frame(self) -> float | None:
@@ -142,6 +161,26 @@ class CostBarFallback:
             if 0.25 <= rate <= raw_cap:
                 self._px_per_frame_samples.append(rate)
 
+        if wrapped or delta_px < 0:
+            self._px_since_commit = 0
+            self._rate_pairs.clear()
+        elif delta_px > 0:
+            self._px_since_commit += delta_px
+        if master_committed_delta > 0:
+            if not wrapped and delta_px >= 0:
+                if self._px_since_commit > 0:
+                    self._zero_px_run_frames = 0
+                else:
+                    self._zero_px_run_frames += master_committed_delta
+                if self._zero_px_run_frames > 6:
+                    # Bar stalled (post-wrap dead zone, full DP): not a rate >= 0.2 px/frame.
+                    self._rate_pairs.clear()
+                else:
+                    self._rate_pairs.append((self._px_since_commit, master_committed_delta))
+            self._px_since_commit = 0
+        if master_committed_delta > 0 or wrapped or delta_px < 0:
+            self._frame_carry = 0.0
+
         step_frames = 0
         if wrapped:
             step_frames = 1
@@ -155,6 +194,13 @@ class CostBarFallback:
             if delta_px <= max_step:
                 if est_rate is not None and est_rate >= 1.5 and delta_px >= est_rate * 1.75:
                     step_frames = min(3, int(round(delta_px / est_rate)))
+                elif (slow_rate := self.mean_px_per_frame) is not None and 0.2 <= slow_rate < 0.95:
+                    # Slow DP bar (< 1 px per logic frame): each pixel covers 1/rate frames.
+                    # Counting every move as 1 frame undercounts while bridging an occluded seal
+                    # bar (~30% at 0.7 px/frame, e.g. 2X running); carry the fractional remainder.
+                    exact = delta_px / slow_rate + self._frame_carry
+                    step_frames = max(1, min(int(exact), max_step))
+                    self._frame_carry = max(0.0, min(exact - step_frames, 1.0))
                 else:
                     step_frames = 1
 

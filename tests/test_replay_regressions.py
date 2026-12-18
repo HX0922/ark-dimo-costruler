@@ -151,6 +151,22 @@ def feed(rows, height, cycle=0, direction="rising"):
     return out
 
 
+class RunningTwoXOcclusion(unittest.TestCase):
+    """Global client 2X running, seal bar repeatedly hidden by orange VFX (ArkAutoplay log 2026-12-18).
+
+    The DP bar moves ~0.68 px per logic frame here. Bridging the hidden seal with "+1 frame per
+    moved pixel" undercounted ~30%, so the seal re-anchor landed +10 / +14 frames ahead at once.
+    """
+
+    def test_bridge_keeps_pace_with_the_seal_bar(self) -> None:
+        sc = json.loads((DATA / "run2x_occlusion_trace_1080p.json").read_text(encoding="utf-8"))
+        got = [f for f, _ in feed(sc["rows"], sc["height"], sc["start"]["cyc"], sc["start"]["dir"])]
+        steps = [b - a for a, b in zip(got, got[1:])]
+        self.assertEqual(got[-1], sc["rows"][-1][6])  # same end frame as the device (seal-verified)
+        self.assertGreaterEqual(min(steps), 0)  # bridge never ran ahead of the seal
+        self.assertLessEqual(max(steps), 3)  # 2X at ~60 Hz: at most 3 logic frames per capture
+
+
 class PausedCostBarAssist(unittest.TestCase):
     """Real-device ArkAutoplay logs (pc_1080p, 2026-12-17)."""
 
