@@ -123,7 +123,7 @@ def _print_server_warning_once(engine: RulerEngine, state: dict[str, bool]) -> N
 
     status = server_status(engine.backend)
     if status["serverWarning"]:
-        print(f"警告：{status['serverWarning']}（ark-costruler server <cn|tc|en|jp> 可改）", file=sys.stderr)
+        print(f"警告：{status['serverWarning']}（ark-costruler server <cn|tc|en|jp|kr> 可改）", file=sys.stderr)
     state["checked"] = True
 
 
@@ -496,7 +496,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc.set_defaults(func=_cmd_doctor)
 
     p_srv = sub.add_parser("server", help="Show or record the game server (区服) shared with embedding programs.")
-    p_srv.add_argument("choice", nargs="?", choices=["cn", "tc", "en", "jp", "none"], default=None)
+    p_srv.add_argument("choice", nargs="?", choices=["cn", "tc", "en", "jp", "kr", "none"], default=None)
     p_srv.set_defaults(func=_cmd_server)
 
     p_list = sub.add_parser("list-targets", help="Discover emulator instances and PC client windows.")

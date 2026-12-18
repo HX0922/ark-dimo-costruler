@@ -30,14 +30,15 @@ SERVERS: tuple[tuple[str, str], ...] = (
     ("tc", "繁中服"),
     ("en", "国际服"),
     ("jp", "日服"),
+    ("kr", "韩服"),
 )
 SERVER_IDS: tuple[str, ...] = tuple(sid for sid, _ in SERVERS)
 SETTINGS_ENV = "ARK_COSTRULER_SETTINGS"
 SETTINGS_VERSION = 1
 
 # Window-title markers that identify one server with certainty. Only verified entries belong here:
-# the JP client is titled アークナイツ (2026-12-18). The CN / TC / EN titles are not yet verified
-# to differ from each other ("明日方舟" / "Arknights"), so they do not identify a server.
+# the JP client is titled アークナイツ (2026-12-18). The CN / TC / EN / KR titles are not yet verified
+# to differ from each other ("明日方舟" / "Arknights" / ...), so they do not identify a server.
 _TITLE_MARKERS: tuple[tuple[str, str], ...] = (("アークナイツ", "jp"),)
 
 

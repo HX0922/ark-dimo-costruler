@@ -29,7 +29,8 @@ class ServerRecord(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_ids_match_arkautoplay(self) -> None:
-        self.assertEqual(S.SERVER_IDS, ("cn", "tc", "en", "jp"))
+        self.assertEqual(S.SERVER_IDS, ("cn", "tc", "en", "jp", "kr"))
+        self.assertEqual(S.server_label("kr"), "韩服")
 
     def test_env_override_and_platform_default(self) -> None:
         self.assertEqual(S.settings_path(), self.path)
@@ -43,7 +44,7 @@ class ServerRecord(unittest.TestCase):
         self.path.parent.mkdir(parents=True)
         self.path.write_text("{not json", encoding="utf-8")
         self.assertIsNone(S.load_server())
-        self.path.write_text(json.dumps({"server": "kr"}), encoding="utf-8")
+        self.path.write_text(json.dumps({"server": "xx"}), encoding="utf-8")
         self.assertIsNone(S.load_server())
 
     def test_save_round_trip_keeps_other_keys(self) -> None:
@@ -57,15 +58,19 @@ class ServerRecord(unittest.TestCase):
         self.assertEqual(S.current_server(), "en")
         S.save_server(None)
         self.assertIsNone(S.load_server())
+        S.save_server("kr")
+        self.assertEqual(S.load_server(), "kr")
         with self.assertRaises(ValueError):
-            S.save_server("kr")
+            S.save_server("xx")
 
     def test_warning_only_when_certain(self) -> None:
         self.assertIsNone(S.check_window_server("jp", "アークナイツ"))
         self.assertIn("日服", S.check_window_server("tc", "アークナイツ") or "")
         self.assertIn("未选择", S.check_window_server(None, "アークナイツ") or "")
-        for title in ("明日方舟", "Arknights", "", None):  # CN / TC / EN titles not verified to differ
-            self.assertIsNone(S.check_window_server("tc", title), title)
+        self.assertIn("韩服", S.check_window_server("kr", "アークナイツ") or "")
+        for title in ("明日方舟", "Arknights", "명일방주", "", None):  # CN / TC / EN / KR not verified
+            for chosen in ("tc", "kr"):
+                self.assertIsNone(S.check_window_server(chosen, title), (chosen, title))
 
     def test_api_snapshot_and_set_command(self) -> None:
         engine = mock.MagicMock()
@@ -78,7 +83,7 @@ class ServerRecord(unittest.TestCase):
         self.assertTrue(ack["ok"])
         self.assertEqual((ack["server"], ack["serverWarning"]), ("jp", None))
         self.assertEqual(S.load_server(), "jp")
-        self.assertFalse(dispatch_api_command({"type": "setServer", "server": "kr"}, engine)["ok"])
+        self.assertFalse(dispatch_api_command({"type": "setServer", "server": "xx"}, engine)["ok"])
 
 
 if __name__ == "__main__":
