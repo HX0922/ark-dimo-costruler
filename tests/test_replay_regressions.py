@@ -344,3 +344,26 @@ class SyncedStepPhysicsGate(unittest.TestCase):
         self.assertEqual(s.observe([293], is_paused=False, dt_s=1 / 60).oc, 444)
         # 293 spans oc 444-445: truth may already be 445, so 446 one tick later is fine
         self.assertEqual(s.observe([294], is_paused=False, dt_s=1 / 60).note, "synced_advance")
+
+
+class PausedCardOverCostBar(unittest.TestCase):
+    """ArkAutoplay device log 2026-12-19 11:46:00 (pc_1080p): long after the pause began, a dragged
+    card covered the DP bar (144 -> 16 px); the drop was read as a wrap and the plateau got +1."""
+
+    def test_frame_held_while_the_card_passes(self) -> None:
+        sc = json.loads((DATA / "paused_card_over_costbar_1080p.json").read_text(encoding="utf-8"))
+        rows = sc["rows"]
+        out = feed(rows, sc["height"], sc["start"]["cyc"], sc["start"]["dir"])
+        self.assertEqual(out[-1][0], 3216)
+        self.assertNotIn("costbar_assist_plateau", [n for _, n in out[-80:]])
+
+    def test_paused_wrap_only_from_almost_full(self) -> None:
+        profile = resolve_profile("pc_1080p")
+        lut, alt = RulerEngine._load_profile_luts(profile)
+        clock = OrangeClock(profile, lut=lut, alt_lut=alt)
+        clock._tick_paused = True
+        wrap = lambda prev: SimpleNamespace(wrapped=True, prev_px=prev, total_px=162, delta_px=-140)
+        self.assertTrue(clock._paused_wrap_from_short(wrap(144)))
+        self.assertFalse(clock._paused_wrap_from_short(wrap(158)))
+        clock._tick_paused = False
+        self.assertFalse(clock._paused_wrap_from_short(wrap(144)))  # running: any big drop may wrap

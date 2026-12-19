@@ -244,11 +244,7 @@ class OrangeClock:
             return True
         if cb.step_frames != 1 or self._paused_run_s > PAUSED_PLATEAU_ASSIST_S:
             return False  # a step re-pauses after exactly one game frame
-        if cb.wrapped:
-            rate = self.costbar.mean_px_per_frame or self.costbar.estimated_px_per_frame or 1.0
-            near = max(6, int(3 * rate + 0.999))
-            return cb.prev_px is not None and cb.prev_px >= cb.total_px - near
-        return True
+        return not self._paused_wrap_from_short(cb)
 
     def _bridge_occlusion(self, cb, is_paused: bool) -> None:
         self.latest_frame += cb.step_frames
@@ -273,8 +269,26 @@ class OrangeClock:
         self.costbar._dp_wraps = max(0, self.costbar._dp_wraps - 1)
         return True
 
+    def _paused_wrap_from_short(self, cb) -> bool:
+        """A paused DP-bar "wrap" that did not start from (almost) full.
+
+        In a pause the bar moves only by a one-frame step, so it can wrap only from within
+        ``max(6, 3 x rate)`` px of full; any other big drop is a card or effect covering it.
+        """
+        if not (self._tick_paused and cb.wrapped):
+            return False
+        rate = self.costbar.mean_px_per_frame or self.costbar.estimated_px_per_frame or 1.0
+        near = max(6, int(3 * rate + 0.999))
+        return cb.prev_px is None or cb.prev_px < cb.total_px - near
+
     def _note_cb_step(self, cb, timestamp_s: float) -> None:
-        if cb is not None and self._tick_paused and cb.total_px > 0 and cb.delta_px < 0 and not cb.wrapped:
+        if (
+            cb is not None
+            and self._tick_paused
+            and cb.total_px > 0
+            and cb.delta_px < 0
+            and (not cb.wrapped or self._paused_wrap_from_short(cb))
+        ):
             # The bar cannot shrink in a pause except by being covered (card drag, menu):
             # stop trusting its steps until the game runs again.
             self._cb_disturbed_in_pause = True
@@ -643,7 +657,7 @@ class OrangeClock:
                             self._secondary_assist_frames += 1
                             self._plateau_assist_frames += 1
                             note = "cursor_subpixel_plateau"
-                        elif cb.step_frames > 0 and (
+                        elif cb.step_frames > 0 and not self._paused_wrap_from_short(cb) and (
                             not state.is_paused
                             or self._paused_run_s <= PAUSED_PLATEAU_ASSIST_S
                             or (cb.step_frames == 1 and not self._cb_disturbed_in_pause)
