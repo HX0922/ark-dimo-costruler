@@ -491,6 +491,31 @@ class ColdLockFromTheBarsLook(unittest.TestCase):
         self.assertEqual((got[0].total_frame, got[0].direction_open), (446, False))
         self.assertNotEqual(got[0].direction, Direction.FALLING)
 
+    def test_roi_only_backends_capture_every_cue_row(self) -> None:
+        """Device run 2026-12-20 02:31 (WGC, ROI mode): the cue rows were never captured, so the
+        paused lock at 601 still took 580. ROI-only backends copy just the rows they are given."""
+        from ark_costruler.capture.registry import _direction_cue_rois
+        from ark_costruler.core.direction_cue import read_direction_cue
+
+        profile = resolve_profile("pc_1080p")
+        data = json.loads((DATA / "device_paused_601_cue_rows.json").read_text(encoding="utf-8"))
+        table = {}
+        for row in data["rows"]:
+            raw = base64.b64decode(row["rgb"])
+            table[Rect(*row["roi"])] = [(raw[i], raw[i + 1], raw[i + 2]) for i in range(0, len(raw), 3)]
+        base = [profile.seal_bar_roi, profile.cost_bar_roi, profile.battle_indicator_roi, profile.pause_indicator_roi]
+
+        def roi_only_frame(registered):
+            return Frame(width=1920, height=1080, timestamp_s=0.0,
+                         row_sampler=lambda roi: table.get(roi, ()) if roi in registered else ())
+
+        self.assertIsNone(read_direction_cue(roi_only_frame(set(base)), profile.seal_bar_roi, profile.direction_cue))
+        registered = set(base + _direction_cue_rois(profile))
+        self.assertEqual(
+            read_direction_cue(roi_only_frame(registered), profile.seal_bar_roi, profile.direction_cue),
+            Direction.FALLING,
+        )
+
     def test_paused_early_in_rising_has_no_glow_and_locks_rising(self) -> None:
         got = self._run("paused_early_rising")
         self.assertEqual((got[0].total_frame, got[0].direction, got[0].direction_open), (739, Direction.RISING, False))

@@ -16,6 +16,7 @@ from ark_costruler.capture.macos import ScreenCaptureKitBackend
 from ark_costruler.capture.pc import BitBltCaptureBackend, DxgiCaptureBackend, WgcCaptureBackend
 from ark_costruler.capture.replay import DirectoryReplayBackend, SyntheticSealReplayBackend
 from ark_costruler.config import ProfileConfig
+from ark_costruler.core.direction_cue import cue_rois
 from ark_costruler.types import PlatformKind, TargetInfo
 
 BACKEND_CLASSES: dict[str, type[CaptureBackend]] = {
@@ -31,6 +32,15 @@ BACKEND_CLASSES: dict[str, type[CaptureBackend]] = {
     "replay": SyntheticSealReplayBackend,
     "dir_replay": DirectoryReplayBackend,
 }
+
+
+def _direction_cue_rois(profile: ProfileConfig) -> list:
+    """Scanlines the clock reads to tell rising from falling, for every layout of the profile."""
+    rois = list(cue_rois(profile.seal_bar_roi, profile.direction_cue))
+    alt = profile.alt_ui_scale
+    if alt is not None:
+        rois.extend(cue_rois(alt.seal_bar_roi, alt.direction_cue))
+    return rois
 
 
 def list_registered_backends() -> dict[str, tuple[PlatformKind, bool, str]]:
@@ -93,6 +103,7 @@ def create_backend(
             if profile.alt_ui_scale is not None:
                 roi_list.append(profile.alt_ui_scale.seal_bar_roi)
                 roi_list.append(profile.alt_ui_scale.cost_bar_roi)
+            roi_list.extend(_direction_cue_rois(profile))
             kwargs.setdefault("rois", tuple(roi_list))
     elif key == "bitblt" and profile is not None:
         kwargs.setdefault("title_patterns", profile.capture.window_title_patterns)
@@ -104,6 +115,7 @@ def create_backend(
             profile.battle_indicator_roi,
             profile.pause_indicator_roi,
         ]
+        roi_list.extend(_direction_cue_rois(profile))
         kwargs.setdefault("rois", tuple(roi_list))
         kwargs.setdefault("target_fps", max(1, min(120, int(round(profile.capture.target_hz)))))
     elif key == "sck" and profile is not None:

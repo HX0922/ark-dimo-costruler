@@ -35,8 +35,23 @@ MARKER_LIT_MIN = 0.55  # lit: falling 0.66..1.0 (paused 0.70)
 MARKER_DARK_MAX = 0.50  # absent: early rising <= 0.40
 
 
-def _row(frame: Frame, x: int, y: int, width: int) -> list[tuple[int, int, int]]:
-    return extract_row_rgb(frame, Rect(x=x, y=y, width=width, height=1))
+def cue_rois(seal_roi: Rect, cfg: DirectionCueConfig | None) -> tuple[Rect, ...]:
+    """Every scanline ``read_direction_cue`` samples, in order: glow rows, bar row, left, right.
+
+    ROI-only capture backends (WGC / DXGI / ADB ROI mode) copy just the rows they are given, so
+    they MUST register these alongside ``seal_bar_roi`` (see ``capture.registry``).
+    """
+    if cfg is None:
+        return ()
+    width = seal_roi.width
+    centre_y = seal_roi.y + seal_roi.height // 2
+    right_x = seal_roi.x + width
+    glow = tuple(Rect(x=seal_roi.x, y=seal_roi.y + dy, width=width, height=1) for dy in cfg.glow_rows)
+    return glow + (
+        Rect(x=seal_roi.x, y=centre_y, width=width, height=1),
+        Rect(x=seal_roi.x + cfg.marker_left[0], y=centre_y, width=cfg.marker_left[1] - cfg.marker_left[0], height=1),
+        Rect(x=right_x + cfg.marker_right[0], y=centre_y, width=cfg.marker_right[1] - cfg.marker_right[0], height=1),
+    )
 
 
 def _marker_level(row: list[tuple[int, int, int]], bar_red: int) -> float | None:
@@ -50,19 +65,20 @@ def read_direction_cue(frame: Frame, seal_roi: Rect, cfg: DirectionCueConfig | N
     """Return RISING or FALLING when the bar's look decides it, else None."""
     if cfg is None:
         return None
+    rois = cue_rois(seal_roi, cfg)
+    n_glow = len(cfg.glow_rows)
     width = seal_roi.width
     cols = [[0, 0, 0] for _ in range(width)]
-    rows_read = 0
-    for dy in cfg.glow_rows:
-        row = _row(frame, seal_roi.x, seal_roi.y + dy, width)
+    for roi in rois[:n_glow]:
+        row = extract_row_rgb(frame, roi)
         if len(row) != width:
-            return None
-        rows_read += 1
+            return None  # not captured (an ROI-only backend that was not given this row)
         for i, (r, g, b) in enumerate(row):
             c = cols[i]
             c[0] += r
             c[1] += g
             c[2] += b
+    rows_read = n_glow
     if rows_read == 0:
         return None
 
@@ -77,16 +93,10 @@ def read_direction_cue(frame: Frame, seal_roi: Rect, cfg: DirectionCueConfig | N
         elif ratio <= RED_MAX_GREEN_RATIO:
             red += 1
 
-    centre_y = seal_roi.y + seal_roi.height // 2
-    bar_row = _row(frame, seal_roi.x, centre_y, width)
+    bar_row, left_row, right_row = (extract_row_rgb(frame, roi) for roi in rois[n_glow:])
     bar_red = max((px[0] for px in bar_row), default=0)
-    right_x = seal_roi.x + width
-    left = _marker_level(
-        _row(frame, seal_roi.x + cfg.marker_left[0], centre_y, cfg.marker_left[1] - cfg.marker_left[0]), bar_red
-    )
-    right = _marker_level(
-        _row(frame, right_x + cfg.marker_right[0], centre_y, cfg.marker_right[1] - cfg.marker_right[0]), bar_red
-    )
+    left = _marker_level(left_row, bar_red)
+    right = _marker_level(right_row, bar_red)
     marker = None if left is None or right is None else min(left, right)
 
     voted = gold + red
