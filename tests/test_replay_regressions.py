@@ -369,6 +369,133 @@ class PausedCardOverCostBar(unittest.TestCase):
         self.assertFalse(clock._paused_wrap_from_short(wrap(144)))  # running: any big drop may wrap
 
 
+def feed_cold(rows, height):
+    """Replay reading-level rows from a fresh clock (real initial lock); return the ClockReadings."""
+    clock = _make_clock("pc_1440p" if height == 1440 else "pc_1080p")
+    cur: dict[str, list] = {}
+    total = clock.active_cost_roi.width
+    clock.costbar._measure_white_px = lambda _f: (cur["r"][4], total)
+    clock.battle_detector = SimpleNamespace(
+        detect=lambda *_a, **_k: SimpleNamespace(in_battle=True, is_paused=bool(cur["r"][3]))
+    )
+    clock.cursor_subpixel = SimpleNamespace(
+        reset=lambda: None, observe_plateau=lambda *_a, **_k: SimpleNamespace(shifted_right=False)
+    )
+    out = []
+    with mock.patch.object(clock_mod, "extract_row_rgb", lambda *_a, **_k: []), mock.patch.object(
+        clock_mod, "extract_candidates", lambda *_a, **_k: list(cur["r"][5])
+    ):
+        for r in rows:
+            for k in range(r[2]):
+                cur["r"] = r
+                t = r[0] + (r[1] - r[0]) * (k / (r[2] - 1) if r[2] > 1 else 0.0)
+                out.append(clock.tick(Frame(width=height * 16 // 9, height=height, timestamp_s=t, row_sampler=lambda _roi: [])))
+    return out
+
+
+class ColdLockDirection(unittest.TestCase):
+    """ArkAutoplay device log 2026-12-20 01:04:10 (pc_1080p): a new clock opened on a game paused at
+    frame 601. One still bar of 737 px fits rising oc 1120 (frame 580) and falling oc 1141 (601); the
+    lock took rising, and the falling truth arrived later as a 22-frame jump (583 -> 605)."""
+
+    def test_paused_lock_keeps_falling_branch_open_until_motion(self) -> None:
+        sc = json.loads((DATA / "paused_cold_lock_falling_1080p.json").read_text(encoding="utf-8"))
+        rows = sc["rows"]
+        got = feed_cold(rows, sc["height"])
+        first = got[0]
+        self.assertEqual((first.total_frame, first.direction_open), (580, True))
+        self.assertEqual(first.alt_total_frame, sc["true_frame_at_lock"])
+        n_open = next(i for i, x in enumerate(got) if not x.direction_open)
+        # the unproven branch is not advanced by any assist while open
+        self.assertEqual({x.total_frame for x in got[:n_open]}, {580})
+        self.assertEqual((got[n_open].note, got[n_open].total_frame), ("initial_direction_falling", 603))
+        after = [x.total_frame for x in got[n_open:]]
+        self.assertTrue(all(0 <= b - a <= 1 for a, b in zip(after, after[1:])), after)
+        self.assertEqual(after[-1], rows[-1][6])
+
+    def _solver(self, px, *, paused=False):
+        s = _make_clock("pc_1080p").solver
+        r = s.observe([px], is_paused=paused, dt_s=1 / 60)
+        assert r.note == "initial_lock", r
+        return s
+
+    def test_rising_motion_closes(self) -> None:
+        s = self._solver(500)
+        self.assertTrue(s.direction_open)
+        self.assertEqual(s.open_falling_offset(), 1160 - 759)
+        s.observe([501], is_paused=False, dt_s=1 / 60)
+        self.assertTrue(s.direction_open)  # 1 px may be read jitter
+        s.observe([502], is_paused=False, dt_s=1 / 60)
+        self.assertFalse(s.direction_open)
+
+    def test_paused_stays_open(self) -> None:
+        s = self._solver(737, paused=True)
+        for _ in range(30):
+            self.assertEqual(s.observe([737], is_paused=True, dt_s=1 / 60).total_frame, 580)
+        self.assertTrue(s.direction_open)
+
+    def test_one_falling_read_only_holds(self) -> None:
+        s = self._solver(737)
+        r = s.observe([725], is_paused=False, dt_s=1 / 60)
+        self.assertEqual((r.note, r.total_frame, s.direction_open), ("initial_direction_pending", 580, True))
+        r = s.observe([725], is_paused=False, dt_s=1 / 60)  # same falling frame again: still one read
+        self.assertEqual((r.note, r.total_frame), ("initial_direction_pending", 580))
+        r = s.observe([712], is_paused=False, dt_s=1 / 60)
+        self.assertEqual((r.note, r.oc, r.direction, s.direction_open), ("initial_direction_falling", 1143, Direction.FALLING, False))
+
+    def test_falling_read_too_far_for_elapsed_time_is_ignored(self) -> None:
+        s = self._solver(737)
+        r = s.observe([600], is_paused=False, dt_s=1 / 60)  # falling oc 1152: 11 frames in 17 ms
+        self.assertNotEqual(r.note, "initial_direction_pending")
+        self.assertTrue(s.direction_open)
+
+    def test_no_open_branch_at_the_peak(self) -> None:
+        self.assertFalse(self._solver(750).direction_open)  # rising and falling meet at the peak
+
+    def test_look_decides_the_lock(self) -> None:
+        s = _make_clock("pc_1080p").solver
+        r = s.observe([737], is_paused=True, dt_s=1 / 60, direction_hint=Direction.FALLING)
+        self.assertEqual((r.note, r.oc, r.direction, s.direction_open), ("initial_lock", 1141, Direction.FALLING, False))
+        s = _make_clock("pc_1080p").solver
+        r = s.observe([737], is_paused=True, dt_s=1 / 60, direction_hint=Direction.RISING)
+        self.assertEqual((r.oc, s.direction_open), (1120, False))
+
+    def test_look_resolves_an_open_lock_while_paused(self) -> None:
+        s = self._solver(737, paused=True)  # look hidden at the lock (e.g. an effect over the frame)
+        r = s.observe([737], is_paused=True, dt_s=1 / 60)
+        self.assertEqual((r.total_frame, s.direction_open), (580, True))
+        r = s.observe([737], is_paused=True, dt_s=1 / 60, direction_hint=Direction.FALLING)
+        self.assertEqual((r.note, r.total_frame, s.direction_open), ("initial_direction_falling", 601, False))
+
+
+class ColdLockFromTheBarsLook(unittest.TestCase):
+    """Global client recording 2026-12-20 01:03:27 (pc_1080p UI 90%): a fresh clock opened on a paused
+    game. The seal frame glows red while falling, gold late in rising and not at all early in rising,
+    so one still frame decides the branch; the falling case is the device log 2026-12-20 01:04:10."""
+
+    PATH = DATA / "global_pc_1080p_cold_lock_scanlines.json.gz"
+
+    def _run(self, segment):
+        out = replay_scanlines(self.PATH, segment)
+        return [out[v] for v in sorted(out)]
+
+    def test_paused_on_falling_locks_601(self) -> None:
+        got = self._run("paused_falling_601")
+        self.assertEqual((got[0].total_frame, got[0].direction, got[0].direction_open), (601, Direction.FALLING, False))
+        frames = [x.total_frame for x in got]
+        self.assertTrue(all(0 <= b - a <= 1 for a, b in zip(frames, frames[1:])), frames)
+        self.assertEqual(frames[-1], 608)  # 737 -> 650 px over 7 frames after the resume
+
+    def test_paused_late_in_rising_locks_446(self) -> None:
+        got = self._run("paused_late_rising_446")
+        self.assertEqual((got[0].total_frame, got[0].direction_open), (446, False))
+        self.assertNotEqual(got[0].direction, Direction.FALLING)
+
+    def test_paused_early_in_rising_has_no_glow_and_locks_rising(self) -> None:
+        got = self._run("paused_early_rising")
+        self.assertEqual((got[0].total_frame, got[0].direction, got[0].direction_open), (739, Direction.RISING, False))
+
+
 class CostBarHiddenLead(unittest.TestCase):
     """PC HUD: each DP fills 187 panel units but cost_bar_roi sees only the bright 181 (Global 1080p
     UI 90% recording 2026-12-18: the bar reads 0 for ~4 frames after a wrap at 1.4 px/frame)."""

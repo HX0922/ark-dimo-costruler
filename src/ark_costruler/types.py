@@ -136,3 +136,8 @@ class ClockReading:
     costbar_px: int | None = None
     fusion_used: bool = False
     note: str = ""
+    # A cold lock from a still bar cannot tell rising from falling (same fill, two frames).
+    # While True, ``total_frame`` is the rising branch and ``alt_total_frame`` the falling one;
+    # the bar's look (once readable) or running motion decides; the reading may then jump.
+    direction_open: bool = False
+    alt_total_frame: int | None = None

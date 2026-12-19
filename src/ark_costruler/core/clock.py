@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from collections import deque
+from dataclasses import replace
 
 from ark_costruler.config import ProfileConfig
 from ark_costruler.core.battle_state import BattleStateDetector
 from ark_costruler.core.color import extract_row_rgb, is_orange
 from ark_costruler.core.costbar import CostBarFallback
 from ark_costruler.core.direction import DirectionStateMachine
+from ark_costruler.core.direction_cue import read_direction_cue
 from ark_costruler.core.frontend import extract_candidates
 from ark_costruler.core.fusion import DualSourceFuser
 from ark_costruler.core.lut import SealBarLUT, build_nominal_lut, is_native_resolution
@@ -310,6 +312,14 @@ class OrangeClock:
             return self._configured_hz, min(dt, 10.0)
         return 1.0 / dt, dt
 
+    def _direction_hint(self, frame: Frame) -> Direction | None:
+        """Rising/falling from the bar's look, read only while the anchor's branch is unproven."""
+        if self.solver.current_total_frame is not None and not self.solver.direction_open:
+            return None
+        alt = self.profile.alt_ui_scale
+        cfg = alt.direction_cue if (self._active_ui_scale_is_alt and alt is not None) else self.profile.direction_cue
+        return read_direction_cue(frame, self.active_seal_roi, cfg)
+
     def _take_solver_dt(self, dt_s: float) -> float:
         """This tick's dt plus any in-battle time the solver did not observe."""
         total = dt_s + self._solver_unseen_s
@@ -317,6 +327,21 @@ class OrangeClock:
         return total
 
     def tick(self, frame: Frame) -> ClockReading:
+        reading = self._tick(frame)
+        if self.solver.direction_open and reading.source in (ClockSource.ORANGE_SEAL, ClockSource.ORANGE_FROZEN):
+            offset = self.solver.open_falling_offset()
+            reading = replace(
+                reading,
+                direction_open=True,
+                alt_total_frame=(
+                    reading.total_frame + offset
+                    if reading.total_frame is not None and offset is not None
+                    else None
+                ),
+            )
+        return reading
+
+    def _tick(self, frame: Frame) -> ClockReading:
         """Advance the clock by one captured frame and return the authoritative reading."""
         hz, dt_s = self._estimate_hz_and_dt(frame.timestamp_s)
         native_ok = (
@@ -520,6 +545,7 @@ class OrangeClock:
             dt_s=self._take_solver_dt(dt_s),
             hint_tracking=self._hint_tracking(frame.timestamp_s),
             paused_motion_ok=paused_motion_ok,
+            direction_hint=self._direction_hint(frame),
         )
         if (
             step.note == "initial_lock"
@@ -531,6 +557,8 @@ class OrangeClock:
         ):
             # Battle entry (e.g. oc=540, raw=523, fill=525) sits on the second frame of the
             # (entry_offset-1, entry_offset) plateau; anchor cleanly at exact total_frame=0.
+            # A fresh stage starts rising at entry: no falling branch to keep open.
+            self.solver.close_direction()
             self.solver._anchor_oc = self.lut.entry_offset
             self.solver._anchor_frame = 0
             self._last_master_frame = 0

@@ -28,6 +28,16 @@ cost_bar_roi:
 # Measured on the Global 1920x1080 UI 90% recording 2026-12-18: ~5.7 px hidden per DP (asset: 6.3).
 cost_bar_lead_px: 6.3
 
+# Rising/falling look of the seal bar, relative to seal_bar_roi (rows y=94,95 and 108..110;
+# end markers x=540..575 and 1350..1390). Measured on the Global client 1920x1080 UI 90%
+# recordings 2026-12-18 and 2026-12-20: the frame glows gold late in rising and red while
+# falling, and has no glow early in rising; the end markers pulse late in rising and stay lit
+# while falling. Not measured for the 100% UI scale below.
+direction_cue:
+  glow_rows: [-4, -3, 10, 11, 12]
+  marker_left: [-47, -12]
+  marker_right: [11, 51]
+
 # Top-right play/pause button icon region
 pause_indicator_roi:
   x: 1780

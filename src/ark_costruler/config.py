@@ -66,6 +66,33 @@ class CaptureConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class DirectionCueConfig:
+    """Where the seal bar's rising/falling look is sampled, relative to ``seal_bar_roi``.
+
+    ``glow_rows``: y offsets from ``seal_bar_roi.y`` of the frame-glow rows just above and below
+    the bar (gold while rising late, red while falling, none early in rising).
+    ``marker_left`` / ``marker_right``: x spans of the end markers on the bar's centre row, the left
+    one from ``seal_bar_roi.x`` and the right one from the ROI's right edge.
+    """
+
+    glow_rows: tuple[int, ...]
+    marker_left: tuple[int, int]
+    marker_right: tuple[int, int]
+
+
+def _parse_direction_cue(data: Any) -> DirectionCueConfig | None:
+    if not isinstance(data, dict):
+        return None
+    left = [int(v) for v in data["marker_left"]]
+    right = [int(v) for v in data["marker_right"]]
+    return DirectionCueConfig(
+        glow_rows=tuple(int(v) for v in data["glow_rows"]),
+        marker_left=(left[0], left[1]),
+        marker_right=(right[0], right[1]),
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class AltUiScaleConfig:
     """Optional alternate in-game UI scale layout (e.g. PC 100% vs default 90%)."""
 
@@ -81,6 +108,7 @@ class AltUiScaleConfig:
     fall_drop_px: int = 12
     near_empty_px: int = 20
     cost_bar_lead_px: float = 0.0
+    direction_cue: DirectionCueConfig | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +128,8 @@ class ProfileConfig:
     # DP fill that lies left of cost_bar_roi and never reads as bright white (faint gradient):
     # the fill spans cost_bar_roi.width + cost_bar_lead_px per DP.
     cost_bar_lead_px: float = 0.0
+    # Rising/falling look of the seal bar (frame glow, end markers); None = not measured yet.
+    direction_cue: DirectionCueConfig | None = None
 
     @property
     def is_1080p(self) -> bool:
@@ -238,6 +268,7 @@ def load_profile(path: str | Path) -> ProfileConfig:
             fall_drop_px=int(alt_raw.get("fall_drop_px", 12)),
             near_empty_px=int(alt_raw.get("near_empty_px", 20)),
             cost_bar_lead_px=float(alt_raw.get("cost_bar_lead_px", 0.0)),
+            direction_cue=_parse_direction_cue(alt_raw.get("direction_cue")),
         )
 
     return ProfileConfig(
@@ -248,6 +279,7 @@ def load_profile(path: str | Path) -> ProfileConfig:
         seal_bar_roi=_parse_rect(raw["seal_bar_roi"]),
         cost_bar_roi=_parse_rect(raw["cost_bar_roi"]),
         cost_bar_lead_px=float(raw.get("cost_bar_lead_px", 0.0)),
+        direction_cue=_parse_direction_cue(raw.get("direction_cue")),
         pause_indicator_roi=_parse_rect(raw["pause_indicator_roi"]),
         battle_indicator_roi=_parse_rect(raw["battle_indicator_roi"]),
         lut=LutConfig(
