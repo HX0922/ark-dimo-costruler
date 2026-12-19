@@ -26,6 +26,7 @@ ARK_SCK_ERR_TIMEOUT = -6
 DEFAULT_TITLE_PATTERNS: tuple[str, ...] = (
     "明日方舟",
     "Arknights",
+    "アークナイツ",
     "MuMu",
     "PlayCover",
 )
@@ -35,6 +36,7 @@ DEFAULT_APP_PATTERNS: tuple[str, ...] = (
     "playcover",
     "arknights",
     "明日方舟",
+    "アークナイツ",
     "bluestacks",
 )
 
@@ -226,12 +228,12 @@ def select_target_window(
         bundle_l = win.bundle_id.lower()
 
         score = 0
-        if any(k in title_l for k in ("明日方舟", "arknights")):
+        if any(k in title_l for k in ("明日方舟", "arknights", "アークナイツ")):
             score += 120
         elif any(k in title_l for k in title_keys):
             score += 70
 
-        if any(k in app_l or k in bundle_l for k in ("arknights", "明日方舟", "playcover")):
+        if any(k in app_l or k in bundle_l for k in ("arknights", "明日方舟", "アークナイツ", "playcover")):
             score += 90
         elif any(k in app_l or k in bundle_l for k in app_keys):
             score += 65

@@ -11,7 +11,7 @@ import sys
 from dataclasses import dataclass
 from typing import Sequence
 
-from ark_costruler.types import Rect, Resolution
+from ark_costruler.types import ARKNIGHTS_WINDOW_TITLES, Rect, Resolution
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,7 +33,7 @@ class PCWindowLocator:
     def __init__(
         self,
         *,
-        title_patterns: Sequence[str] = ("明日方舟", "Arknights"),
+        title_patterns: Sequence[str] = ARKNIGHTS_WINDOW_TITLES,
         process_names: Sequence[str] = ("Arknights.exe",),
         class_names: Sequence[str] = ("UnityWndClass",),
     ) -> None:

@@ -33,6 +33,10 @@ class RulerSnapshot:
     timestamp_s: float = 0.0
 
 
+# Trace records that differ only in time are merged (cnt / t1); any of these differing starts a new one.
+TRACE_MERGE_KEYS = ("raw", "cands", "cb", "oc", "cyc", "F", "dir", "paused", "flaky", "note", "dir_open", "alt_F")
+
+
 class RulerEngine:
     """Coordinates capture backend, OrangeClock, timer offsets/lap, and self-calibration."""
 
@@ -126,17 +130,8 @@ class RulerEngine:
             filtered: list[dict[str, Any]] = []
             prev_sig: tuple[Any, ...] | None = None
             for rec in items:
-                sig = (
-                    rec["raw"],
-                    tuple(rec["cands"]),
-                    rec["cb"],
-                    rec["oc"],
-                    rec["cyc"],
-                    rec["F"],
-                    rec["dir"],
-                    rec["paused"],
-                    rec["flaky"],
-                    rec["note"],
+                sig = tuple(
+                    tuple(rec[k]) if k == "cands" else rec.get(k) for k in TRACE_MERGE_KEYS
                 )
                 if sig != prev_sig:
                     filtered.append(rec)
@@ -297,21 +292,18 @@ class RulerEngine:
             "flaky": reading.is_flaky,
             "sub": reading.subframe_offset,
             "note": reading.note,
+            # Cold lock whose rising/falling branch is unproven: F is the rising reading,
+            # alt_F the falling one (both with the timer offset applied).
+            "dir_open": reading.direction_open,
+            "alt_F": (
+                reading.alt_total_frame + self._timer_offset
+                if reading.alt_total_frame is not None
+                else None
+            ),
         }
         if self._recent_trace:
             prev = self._recent_trace[-1]
-            if (
-                prev["raw"] == rec["raw"]
-                and prev["cands"] == rec["cands"]
-                and prev["cb"] == rec["cb"]
-                and prev["oc"] == rec["oc"]
-                and prev["cyc"] == rec["cyc"]
-                and prev["F"] == rec["F"]
-                and prev["dir"] == rec["dir"]
-                and prev["paused"] == rec["paused"]
-                and prev["flaky"] == rec["flaky"]
-                and prev["note"] == rec["note"]
-            ):
+            if all(prev.get(k) == rec[k] for k in TRACE_MERGE_KEYS):
                 prev["t1"] = rec["t"]
                 prev["cnt"] += 1
             else:

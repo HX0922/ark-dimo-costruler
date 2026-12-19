@@ -27,7 +27,7 @@ from ark_costruler.capture.base import CaptureBackend, CaptureError
 from ark_costruler.capture.pc.bitblt import BitBltCaptureBackend
 from ark_costruler.capture.pc.dxgi import _decode_bgra_row
 from ark_costruler.capture.pc.window import PCWindowInfo, PCWindowLocator
-from ark_costruler.types import Frame, PlatformKind, RGBPixel, Rect, TargetInfo
+from ark_costruler.types import ARKNIGHTS_WINDOW_TITLES, Frame, PlatformKind, RGBPixel, Rect, TargetInfo
 
 # D3D11 / WinRT constants
 D3D_DRIVER_TYPE_HARDWARE = 1
@@ -253,7 +253,7 @@ class WgcCaptureBackend(CaptureBackend):
         self,
         *,
         hwnd: int | None = None,
-        title_patterns: Sequence[str] = ("明日方舟", "Arknights"),
+        title_patterns: Sequence[str] = ARKNIGHTS_WINDOW_TITLES,
         process_names: Sequence[str] = ("Arknights.exe",),
         crop_client_area: bool = True,
         rois: Sequence[Rect] | None = None,

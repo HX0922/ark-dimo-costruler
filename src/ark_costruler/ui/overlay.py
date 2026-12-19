@@ -7,6 +7,7 @@ from typing import Any, Callable
 
 from ark_costruler.compat.api_protocol import VALID_DISPLAY_MODES
 from ark_costruler.core.engine import RulerEngine
+from ark_costruler.server import SERVERS, current_server, save_server, server_label, server_status
 from ark_costruler.ui.viewmodel import (
     PALETTE_AMBER,
     PALETTE_CYAN,
@@ -221,6 +222,8 @@ def launch_overlay(
 
             self._apply_scale(vm.state.scale)
 
+            self._server_ticks = 0
+            self._server_warning: str | None = None
             self._timer = QTimer(self)
             interval_ms = max(8, int(round(1000.0 / max(1.0, refresh_hz))))
             self._timer.setInterval(interval_ms)
@@ -268,7 +271,11 @@ def launch_overlay(
             )
             self.hairline.setFixedHeight(6 if (st.cursor_blocked or st.is_flaky) else 2)
             self.hairline.setStyleSheet(f"background-color: {'#ff3b30' if st.is_flaky else st.hairline_color}; border: none;")
-            self.status_label.setText(st.status_line)
+            warning = self._server_warning
+            self.status_label.setText(f"⚠ {warning}" if warning else st.status_line)
+            self.status_label.setStyleSheet(
+                f"color: {PALETTE_AMBER if warning else '#94a3b8'}; font-size: 9px;"
+            )
             self.btn_undo.setEnabled(st.can_undo_reset)
             self.btn_lap.setStyleSheet(
                 f"color: {PALETTE_AMBER}; font-weight: bold;" if st.lap_active else ""
@@ -276,9 +283,23 @@ def launch_overlay(
             self.btn_cal.setText("Done" if st.is_calibrating else "Cal")
 
         def _on_tick(self) -> None:
+            if self._server_ticks % 60 == 0:
+                try:
+                    self._server_warning = server_status(engine.backend)["serverWarning"]
+                except Exception:
+                    self._server_warning = None
+            self._server_ticks += 1
             snap = engine.tick()
             if snap is not None:
                 self._render_state(vm.state)
+
+        def _set_server(self, server: str) -> None:
+            try:
+                save_server(server)
+            except OSError as exc:
+                self.status_label.setText(f"区服未能保存：{exc}")
+                return
+            self._server_ticks = 0
 
         def _on_calibrate(self) -> None:
             result = vm.toggle_calibration(save=True)
@@ -299,6 +320,13 @@ def launch_overlay(
                 act = QAction(label, self, checkable=True, checked=(abs(vm.state.scale - s) < 0.01))
                 act.triggered.connect(lambda _checked=False, val=s: self._apply_scale(val))
                 scale_menu.addAction(act)
+
+            chosen = current_server()
+            server_menu = menu.addMenu(f"Server ({server_label(chosen)})")
+            for sid, label in SERVERS:
+                act = QAction(f"{sid.upper()} {label}", self, checkable=True, checked=(sid == chosen))
+                act.triggered.connect(lambda _checked=False, v=sid: self._set_server(v))
+                server_menu.addAction(act)
 
             menu.addSeparator()
             act_reset_battle = QAction("Reset Battle Clock", self)

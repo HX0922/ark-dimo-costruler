@@ -9,6 +9,10 @@ from typing import Any, Callable, Sequence
 RGBPixel = tuple[int, int, int]
 PixelRow = Sequence[RGBPixel]
 
+# Window-title substrings of the official Arknights PC client across regions:
+# CN (明日方舟), Global/EN (Arknights) and JP (アークナイツ).
+ARKNIGHTS_WINDOW_TITLES: tuple[str, ...] = ("明日方舟", "Arknights", "アークナイツ")
+
 
 class PlatformKind(str, Enum):
     """Runtime platform branch."""
@@ -132,3 +136,8 @@ class ClockReading:
     costbar_px: int | None = None
     fusion_used: bool = False
     note: str = ""
+    # A cold lock from a still bar cannot tell rising from falling (same fill, two frames).
+    # While True, ``total_frame`` is the rising branch and ``alt_total_frame`` the falling one;
+    # the bar's look (once readable) or running motion decides; the reading may then jump.
+    direction_open: bool = False
+    alt_total_frame: int | None = None

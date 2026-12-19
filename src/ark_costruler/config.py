@@ -12,7 +12,7 @@ try:
 except ImportError:  # pragma: no cover - optional dependency fallback
     _yaml = None
 
-from ark_costruler.types import PlatformKind, Rect, Resolution
+from ark_costruler.types import ARKNIGHTS_WINDOW_TITLES, PlatformKind, Rect, Resolution
 
 
 def _resolve_default_profiles_dir() -> Path:
@@ -59,10 +59,37 @@ class SolverConfig:
 class CaptureConfig:
     preferred_backends: tuple[str, ...] = ("replay",)
     target_hz: float = 60.0
-    window_title_patterns: tuple[str, ...] = ("明日方舟", "Arknights")
+    window_title_patterns: tuple[str, ...] = ARKNIGHTS_WINDOW_TITLES
     process_names: tuple[str, ...] = ("Arknights.exe",)
     crop_client_area: bool = True
     ui_scaler: float = 1.0
+
+
+@dataclass(frozen=True, slots=True)
+class DirectionCueConfig:
+    """Where the seal bar's rising/falling look is sampled, relative to ``seal_bar_roi``.
+
+    ``glow_rows``: y offsets from ``seal_bar_roi.y`` of the frame-glow rows just above and below
+    the bar (gold while rising late, red while falling, none early in rising).
+    ``marker_left`` / ``marker_right``: x spans of the end markers on the bar's centre row, the left
+    one from ``seal_bar_roi.x`` and the right one from the ROI's right edge.
+    """
+
+    glow_rows: tuple[int, ...]
+    marker_left: tuple[int, int]
+    marker_right: tuple[int, int]
+
+
+def _parse_direction_cue(data: Any) -> DirectionCueConfig | None:
+    if not isinstance(data, dict):
+        return None
+    left = [int(v) for v in data["marker_left"]]
+    right = [int(v) for v in data["marker_right"]]
+    return DirectionCueConfig(
+        glow_rows=tuple(int(v) for v in data["glow_rows"]),
+        marker_left=(left[0], left[1]),
+        marker_right=(right[0], right[1]),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +107,8 @@ class AltUiScaleConfig:
     armed_threshold_px: int = 700
     fall_drop_px: int = 12
     near_empty_px: int = 20
+    cost_bar_lead_px: float = 0.0
+    direction_cue: DirectionCueConfig | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +125,11 @@ class ProfileConfig:
     solver: SolverConfig = field(default_factory=SolverConfig)
     capture: CaptureConfig = field(default_factory=CaptureConfig)
     alt_ui_scale: AltUiScaleConfig | None = None
+    # DP fill that lies left of cost_bar_roi and never reads as bright white (faint gradient):
+    # the fill spans cost_bar_roi.width + cost_bar_lead_px per DP.
+    cost_bar_lead_px: float = 0.0
+    # Rising/falling look of the seal bar (frame glow, end markers); None = not measured yet.
+    direction_cue: DirectionCueConfig | None = None
 
     @property
     def is_1080p(self) -> bool:
@@ -233,6 +267,8 @@ def load_profile(path: str | Path) -> ProfileConfig:
             armed_threshold_px=int(alt_raw.get("armed_threshold_px", 700)),
             fall_drop_px=int(alt_raw.get("fall_drop_px", 12)),
             near_empty_px=int(alt_raw.get("near_empty_px", 20)),
+            cost_bar_lead_px=float(alt_raw.get("cost_bar_lead_px", 0.0)),
+            direction_cue=_parse_direction_cue(alt_raw.get("direction_cue")),
         )
 
     return ProfileConfig(
@@ -242,6 +278,8 @@ def load_profile(path: str | Path) -> ProfileConfig:
         native_resolution=Resolution(width=int(res_raw["width"]), height=int(res_raw["height"])),
         seal_bar_roi=_parse_rect(raw["seal_bar_roi"]),
         cost_bar_roi=_parse_rect(raw["cost_bar_roi"]),
+        cost_bar_lead_px=float(raw.get("cost_bar_lead_px", 0.0)),
+        direction_cue=_parse_direction_cue(raw.get("direction_cue")),
         pause_indicator_roi=_parse_rect(raw["pause_indicator_roi"]),
         battle_indicator_roi=_parse_rect(raw["battle_indicator_roi"]),
         lut=LutConfig(
@@ -273,7 +311,7 @@ def load_profile(path: str | Path) -> ProfileConfig:
         capture=CaptureConfig(
             preferred_backends=tuple(cap_raw.get("preferred_backends", ["replay"])),
             target_hz=float(cap_raw.get("target_hz", 60.0)),
-            window_title_patterns=tuple(cap_raw.get("window_title_patterns", ["明日方舟", "Arknights"])),
+            window_title_patterns=tuple(cap_raw.get("window_title_patterns", list(ARKNIGHTS_WINDOW_TITLES))),
             process_names=tuple(cap_raw.get("process_names", ["Arknights.exe"])),
             crop_client_area=bool(cap_raw.get("crop_client_area", True)),
             ui_scaler=float(cap_raw.get("ui_scaler", 1.0)),

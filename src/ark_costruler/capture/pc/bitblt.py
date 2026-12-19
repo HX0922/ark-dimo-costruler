@@ -9,7 +9,7 @@ from typing import Any, Sequence
 
 from ark_costruler.capture.base import CaptureBackend, CaptureError
 from ark_costruler.capture.pc.window import PCWindowInfo, PCWindowLocator
-from ark_costruler.types import Frame, PlatformKind, TargetInfo
+from ark_costruler.types import ARKNIGHTS_WINDOW_TITLES, Frame, PlatformKind, TargetInfo
 
 PW_CLIENTONLY = 0x00000001
 PW_RENDERFULLCONTENT = 0x00000002
@@ -155,7 +155,7 @@ class BitBltCaptureBackend(CaptureBackend):
         self,
         *,
         hwnd: int | None = None,
-        title_patterns: Sequence[str] = ("明日方舟", "Arknights"),
+        title_patterns: Sequence[str] = ARKNIGHTS_WINDOW_TITLES,
         process_names: Sequence[str] = ("Arknights.exe",),
         copy_frame: bool = False,
     ) -> None:

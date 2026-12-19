@@ -11,6 +11,31 @@ from ark_costruler.types import Direction
 
 CONFIRM_ADVANCE = 8
 
+# The first paused ticks still carry the logic frames that ran between the last running capture and
+# the moment the game froze (at 2X a 60 Hz capture routinely skips one logic frame, so the frozen
+# frame can sit 3 frames past the last running read). Keep the running per-tick cap for this window.
+PAUSE_ONSET_GRACE_S = 0.05
+PAUSE_ONSET_GRACE_TICKS = 2
+
+# While the seal bar is hidden and the white DP bar is actively bridging (``hint_tracking``), an
+# unverified re-anchor far ahead of the bridged frame is more likely an orange damage number whose
+# edge creeps right like a bar (+18 / +22 frames on pc_1440p device logs) than the real bar. Refuse it
+# unless the same branch keeps moving consistently for REANCHOR_AHEAD_INSIST_S.
+REANCHOR_AHEAD_BASE = 6
+REANCHOR_AHEAD_SLOPE = 0.10
+REANCHOR_AHEAD_INSIST_S = 1.5
+# Synced-step wall-clock gate: game logic never exceeds ~65 fps (2x speed); one extra frame
+# covers capture-timestamp jitter on top of the anchor pixel's own plateau width.
+SYNC_PHYS_FPS = 65.0
+SYNC_PHYS_JITTER_FRAMES = 1
+# A cold initial lock reads one still bar: the same fill fits a rising and a falling frame.
+# The branches are kept open until motion decides; a gap this small needs no resolving.
+OPEN_DIRECTION_MIN_GAP = 2
+# Rising motion that the falling branch cannot produce (it only shrinks), beyond read jitter.
+OPEN_RISE_EVIDENCE_PX = 2
+# Notes of commits that already prove the direction by trajectory (not a single still read).
+_DIRECTION_PROVING_NOTES = frozenset({"reanchor_confirmed", "initial_confirmed", "initial_direction_falling"})
+
 
 def max_forward_for(hz: float) -> int:
     """Sampling-rate adaptive max logic frames allowed per tick during normal rising."""
@@ -94,6 +119,12 @@ class MonotonicSolver:
         self._paused_since_sync_s: float = 0.0
         self._has_wall_clock: bool = False
         self._paused_anchor_hits: int = 0
+        self._paused_run_ticks: int = 0
+        self._paused_run_s: float = 0.0
+        self._hint_tracking: bool = False
+        self._obs_paused: bool = False
+        self._paused_motion_ok: bool = False
+        self._pending_age_s: float = 0.0
 
         # Tentative re-anchor accumulator
         self._pending_start_frame: int | None = None
@@ -109,6 +140,13 @@ class MonotonicSolver:
         # Short-term fill trajectory for Gate ① (fade-in shrink detection)
         self._traj_last_fill: int | None = None
 
+        # Open direction after a cold initial lock (see _resolve_open_direction)
+        self._dir_open: bool = False
+        self._open_px: int | None = None
+        self._open_fall_oc: int | None = None
+        self._open_unpaused_s: float = 0.0
+        self._open_ticks: int = 0
+
     def reset(self) -> None:
         self.fsm.reset()
         self._anchor_frame = None
@@ -121,9 +159,12 @@ class MonotonicSolver:
         self._paused_since_sync_s = 0.0
         self._has_wall_clock = False
         self._paused_anchor_hits = 0
+        self._paused_run_ticks = 0
+        self._paused_run_s = 0.0
         self._clear_pending()
         self._rejected_recovery_branch = None
         self._traj_last_fill = None
+        self.close_direction()
 
     def update_lut(self, lut: SealBarLUT) -> None:
         self.lut = lut
@@ -135,6 +176,50 @@ class MonotonicSolver:
     @property
     def ticks_since_sync(self) -> int:
         return self._ticks_since_sync
+
+    @property
+    def direction_open(self) -> bool:
+        """True while the anchor rests on a cold lock whose rising/falling branch is unproven."""
+        return self._dir_open
+
+    def open_falling_offset(self) -> int | None:
+        """Frames the falling branch of an open lock sits ahead of the committed (rising) one."""
+        if not self._dir_open or self._open_px is None or self._anchor_frame is None:
+            return None
+        fall = self._to_total_frame(self.lut.lookup(self._open_px, Direction.FALLING), self._open_fall_cycle())
+        rise = self._to_total_frame(self.lut.lookup(self._open_px, self.fsm.direction), self.fsm.cycle)
+        return fall - rise
+
+    def close_direction(self) -> None:
+        """Treat the anchor's direction as proven (battle entry, or motion evidence)."""
+        self._dir_open = False
+        self._open_px = None
+        self._open_fall_oc = None
+        self._open_unpaused_s = 0.0
+        self._open_ticks = 0
+
+    def _open_direction(self, fill_px: int) -> None:
+        rise_oc = self.lut.lookup(fill_px, self.fsm.direction)
+        fall_oc = self.lut.lookup(fill_px, Direction.FALLING)
+        self.close_direction()
+        if self.fsm.direction != Direction.FALLING and fall_oc - rise_oc > OPEN_DIRECTION_MIN_GAP:
+            self._dir_open = True
+            self._open_px = fill_px
+
+    def _open_fall_cycle(self) -> int:
+        # The clock books a cold rising lock below entry_offset into cycle 1; the falling
+        # branch of the same pixel (oc >= 1140) then belongs to the cycle before it.
+        cyc = self.fsm.cycle
+        if self._anchor_oc is not None and self._anchor_oc < self.lut.entry_offset and cyc > 0:
+            cyc -= 1
+        return cyc
+
+    @property
+    def pause_onset_grace_active(self) -> bool:
+        """True on the first paused tick(s), which may still show the final running step."""
+        if self._paused_run_ticks <= 0:
+            return False
+        return self._paused_run_ticks <= PAUSE_ONSET_GRACE_TICKS or self._paused_run_s <= PAUSE_ONSET_GRACE_S
 
     @property
     def net_advance(self) -> int:
@@ -151,6 +236,7 @@ class MonotonicSolver:
         self._pending_miss_ticks = 0
         self._pending_stall_ticks = 0
         self._pending_crossed_peak = False
+        self._pending_age_s = 0.0
 
     def _to_total_frame(self, oc: int, cycle: int) -> int:
         return cycle * self.lut.period_frames + oc - self.lut.entry_offset
@@ -371,6 +457,23 @@ class MonotonicSolver:
             self._pending_distinct_px = 1
             self._pending_stall_ticks = 0
             self._pending_crossed_peak = False
+        elif (
+            best.total_frame > self._pending_latest.total_frame
+            and self._obs_paused
+            and not self.pause_onset_grace_active
+            and not self._paused_motion_ok
+        ):
+            # The game is paused (past the step-onset grace) and the white DP bar stood still: the
+            # seal bar cannot have advanced, so a branch that keeps moving is an effect or particle
+            # drifting over it. Restart from here. (A held-pause T-step moves both bars together.)
+            self._pending_age_s = 0.0
+            self._pending_start_frame = best.total_frame
+            self._pending_start_fill = best.fill_px
+            self._pending_latest = best
+            self._pending_rising = best.rising
+            self._pending_distinct_px = 1
+            self._pending_stall_ticks = 0
+            self._pending_crossed_peak = False
         elif best.total_frame >= self._pending_latest.total_frame:
             prev_latest = self._pending_latest
             if best.total_frame == prev_latest.total_frame:
@@ -395,6 +498,7 @@ class MonotonicSolver:
             self._pending_rising = best.rising
         else:
             # Non-monotonic drop inside pending branch -> restart
+            self._pending_age_s = 0.0
             self._pending_start_frame = best.total_frame
             self._pending_start_fill = best.fill_px
             self._pending_latest = best
@@ -422,10 +526,28 @@ class MonotonicSolver:
         )
         min_distinct = min(3, max(2, self.confirm_advance))
         normal_lock = self.net_advance >= self.confirm_advance and self._pending_distinct_px >= min_distinct
-        return normal_lock or fast_peak_lock or fast_falling_lock or fast_hint_lock
+        locked = normal_lock or fast_peak_lock or fast_falling_lock or fast_hint_lock
+        if locked and not fast_hint_lock and self._reanchor_too_far_ahead(best, hint_frame):
+            return False
+        return locked
+
+    def _reanchor_too_far_ahead(self, best: TentativeSolution, hint_frame: int | None) -> bool:
+        if not self._hint_tracking or hint_frame is None or self._anchor_frame is None:
+            return False
+        if self._pending_age_s >= REANCHOR_AHEAD_INSIST_S:
+            return False
+        bridged = max(0, hint_frame - self._anchor_frame)
+        tol = REANCHOR_AHEAD_BASE + REANCHOR_AHEAD_SLOPE * bridged
+        return best.total_frame - hint_frame > tol
+
+    def _tight_for(self, cand: TentativeSolution, *, is_paused: bool) -> bool:
+        """Paused or falling candidates use the tight cap, except a rising read on the pause-onset tick."""
+        if not cand.rising:
+            return True
+        return is_paused and not self.pause_onset_grace_active
 
     def _eff_cap_for(self, cand: TentativeSolution, *, is_paused: bool, cap_rise: int, cap_tight: int) -> int:
-        cap = cap_tight if (is_paused or not cand.rising) else cap_rise
+        cap = cap_tight if self._tight_for(cand, is_paused=is_paused) else cap_rise
         if self._anchor_fill_px == 0 and self._anchor_oc == 0 and cand.rising:
             return max(cap, 4)
         return cap
@@ -445,7 +567,7 @@ class MonotonicSolver:
         (<= 65 fps unpaused to cover 2x speed, bounded paused T-step margin so long pauses
         or 30/60 Hz polling never inflate room to 300 fps and trigger spurious +1 cycle jumps).
         """
-        cap = cap_tight if (is_paused or not cand.rising) else cap_rise
+        cap = cap_tight if self._tight_for(cand, is_paused=is_paused) else cap_rise
         if self._has_wall_clock:
             unpaused_s = max(self._unpaused_since_sync_s, self._lost_sync_elapsed_s)
             paused_margin = min(self._paused_since_sync_s * 5.0, 60.0)
@@ -509,6 +631,119 @@ class MonotonicSolver:
                 ):
                     best = cand
         return best
+
+    def _resolve_open_direction(
+        self,
+        candidates: Sequence[int],
+        *,
+        is_paused: bool,
+        dt_s: float,
+        cap_rise: int,
+        direction_hint: Direction | None = None,
+    ) -> SolverStepResult | None:
+        """Decide the branch of an open cold lock: by the bar's look, else by running-bar motion.
+
+        A decided ``direction_hint`` (the look was hidden at the lock, e.g. by an effect) settles it
+        at once, paused or not: RISING keeps the anchor, FALLING moves it to the falling frame of
+        the locked width.
+
+        Rising moves the bar ~0.66 px/frame up; falling moves it ~12.5 px/frame down and never up.
+        So a fill >= ``OPEN_RISE_EVIDENCE_PX`` above the lock proves rising, and a drop of at least
+        ``fall_drop_px`` whose falling-branch advance fits the elapsed time is falling evidence.
+        Two such readings with a growing falling advance commit the falling branch; the first one
+        only holds, so a single occluded read cannot move the clock. Returns None to let normal
+        tracking run.
+        """
+        if self._open_px is None:
+            return None
+        if direction_hint == Direction.RISING:
+            self.close_direction()
+            return None
+        if direction_hint == Direction.FALLING:
+            sol = self._make_solution(self._open_px, Direction.FALLING, self._open_fall_cycle())
+            self._commit(sol)
+            return SolverStepResult(
+                total_frame=self._anchor_frame,
+                oc=self._anchor_oc,
+                cycle=self.fsm.cycle,
+                direction=self.fsm.direction,
+                selected_px=sol.fill_px,
+                committed=True,
+                frozen=False,
+                net_advance=0,
+                ticks_since_sync=self._ticks_since_sync,
+                note="initial_direction_falling",
+            )
+        if is_paused:
+            return None
+        self._open_ticks += 1
+        self._open_unpaused_s += max(0.0, min(dt_s, 1.0))
+        lock_px = self._open_px
+        if any(c >= lock_px + OPEN_RISE_EVIDENCE_PX for c in candidates):
+            self.close_direction()
+            return None
+        if self._has_wall_clock:
+            room = int(self._open_unpaused_s * SYNC_PHYS_FPS) + 1 + SYNC_PHYS_JITTER_FRAMES
+        else:
+            room = cap_rise * self._open_ticks
+        lock_fall_oc = self.lut.lookup(lock_px, Direction.FALLING)
+        best: tuple[int, int] | None = None
+        for c in candidates:
+            if lock_px - c < self.fsm.fall_drop_px:
+                continue
+            fall_oc = self.lut.lookup(c, Direction.FALLING)
+            d = fall_oc - lock_fall_oc
+            if 1 <= d <= room and (best is None or fall_oc < best[1]):
+                best = (c, fall_oc)
+        if best is None:
+            return None
+        px, fall_oc = best
+        if self._open_fall_oc is None or fall_oc <= self._open_fall_oc:
+            self._open_fall_oc = fall_oc if self._open_fall_oc is None else self._open_fall_oc
+            return SolverStepResult(
+                total_frame=self._anchor_frame,
+                oc=self._anchor_oc,
+                cycle=self.fsm.cycle,
+                direction=self.fsm.direction,
+                selected_px=self._anchor_fill_px,
+                committed=False,
+                frozen=False,
+                net_advance=self.net_advance,
+                ticks_since_sync=self._ticks_since_sync,
+                note="initial_direction_pending",
+            )
+        sol = self._make_solution(px, Direction.FALLING, self._open_fall_cycle())
+        self._commit(sol)
+        return SolverStepResult(
+            total_frame=self._anchor_frame,
+            oc=self._anchor_oc,
+            cycle=self.fsm.cycle,
+            direction=self.fsm.direction,
+            selected_px=px,
+            committed=True,
+            frozen=False,
+            net_advance=0,
+            ticks_since_sync=self._ticks_since_sync,
+            note="initial_direction_falling",
+        )
+
+    def _synced_step_too_fast(self, cand: TentativeSolution, *, is_paused: bool) -> bool:
+        """True when an unpaused synced advance exceeds wall-clock physics since the anchor.
+
+        Bound = frames the anchor pixel itself spans beyond its first frame (truth may already
+        sit at the plateau's end) + ``SYNC_PHYS_FPS`` x unpaused time since sync + jitter.
+        Only applies with real timestamps and outside pauses (paused T-steps keep their own gates).
+        """
+        if is_paused or not self._has_wall_clock or self._anchor_fill_px is None:
+            return False
+        if self._paused_since_sync_s > 0.0:
+            return False
+        if self.fsm.direction == Direction.FALLING or not cand.rising:
+            slack = 1
+        else:
+            slack = self.lut.rise_pixel_span(self._anchor_fill_px) - 1
+        room = slack + int(self._unpaused_since_sync_s * SYNC_PHYS_FPS) + SYNC_PHYS_JITTER_FRAMES
+        return cand.delta > room
 
     def _keep_last(self, note: str) -> SolverStepResult:
         return SolverStepResult(
@@ -605,15 +840,50 @@ class MonotonicSolver:
     def observe(
         self,
         candidates: Sequence[int],
+        **kwargs,
+    ) -> SolverStepResult:
+        """Process one tick's multi-candidate right edges and return the monotonic frame reading.
+
+        See ``_observe`` for the keyword arguments.
+        """
+        res = self._observe(candidates, **kwargs)
+        if self._dir_open and res.committed and res.note in _DIRECTION_PROVING_NOTES:
+            self.close_direction()
+        return res
+
+    def _observe(
+        self,
+        candidates: Sequence[int],
         *,
         is_paused: bool,
         hz: float = 60.0,
         allow_paused_trough_step: bool = False,
         hint_frame: int | None = None,
         dt_s: float = 0.0,
+        hint_tracking: bool = False,
+        paused_motion_ok: bool = False,
+        direction_hint: Direction | None = None,
     ) -> SolverStepResult:
-        """Process one tick's multi-candidate right edges and return the monotonic frame reading."""
+        """Process one tick's multi-candidate right edges and return the monotonic frame reading.
+
+        ``direction_hint``: RISING / FALLING read from the bar's look (``direction_cue``), or None
+        when it does not decide. It picks the branch of a cold lock, which a still width cannot.
+
+        ``hint_tracking``: ``hint_frame`` is being actively bridged by a live secondary source
+        (white DP bar stepping at a learned rate), so it can veto far-ahead unverified re-anchors.
+        """
         self._ticks_since_sync += 1
+        self._hint_tracking = hint_tracking
+        self._obs_paused = is_paused
+        self._paused_motion_ok = paused_motion_ok
+        if self._pending_latest is not None:
+            self._pending_age_s += max(0.0, min(dt_s, 1.0))
+        if is_paused:
+            self._paused_run_ticks += 1
+            self._paused_run_s += max(0.0, dt_s)
+        else:
+            self._paused_run_ticks = 0
+            self._paused_run_s = 0.0
         if dt_s > 0.0:
             self._has_wall_clock = True
             step_dt = min(dt_s, 1.0)
@@ -649,8 +919,14 @@ class MonotonicSolver:
         # Initial lock before any anchor exists
         if self._anchor_frame is None:
             first_sol = self._solve_tentative(candidates[0])[0]
+            if direction_hint == Direction.FALLING and first_sol.rising:
+                first_sol = self._make_solution(first_sol.fill_px, Direction.FALLING, self.fsm.cycle)
             if not self.require_initial_confirm:
                 self._commit(first_sol)
+                if direction_hint is None:
+                    self._open_direction(first_sol.fill_px)
+                else:
+                    self.close_direction()
                 return SolverStepResult(
                     total_frame=self._anchor_frame,
                     oc=self._anchor_oc,
@@ -678,6 +954,7 @@ class MonotonicSolver:
                 self._pending_latest = first_sol
             if self.net_advance >= self.confirm_advance:
                 self._commit(first_sol)
+                self.close_direction()
                 return SolverStepResult(
                     total_frame=self._anchor_frame,
                     oc=self._anchor_oc,
@@ -692,11 +969,19 @@ class MonotonicSolver:
                 )
             return self._keep_last("initial_confirming")
 
+        if self._dir_open:
+            resolved = self._resolve_open_direction(
+                candidates, is_paused=is_paused, dt_s=dt_s, cap_rise=cap_rise, direction_hint=direction_hint
+            )
+            if resolved is not None:
+                return resolved
+
         # Tier 1: Synchronized continuous tracking (not _lost_sync).
         # Evaluate candidates strictly against the committed anchor so an unconfirmed
         # static/jump candidate in _pending_latest can never block a genuine 1-frame step.
         if not self._lost_sync:
             best_synced: TentativeSolution | None = None
+            overshoot = False
             for raw_fill in candidates:
                 for cand in self._solve_tentative(raw_fill, allow_cross_phase=False):
                     if not self._gate_trajectory_consistent(
@@ -708,8 +993,28 @@ class MonotonicSolver:
                     )
                     if cand.delta < 0 or cand.delta > eff_cap:
                         continue
+                    if cand.delta > 0 and self._synced_step_too_fast(cand, is_paused=is_paused):
+                        overshoot = True
+                        continue
                     if self._is_better(cand, best_synced, is_paused=is_paused):
                         best_synced = cand
+
+            if best_synced is None and overshoot:
+                # The only readings that fit synced tracking claim more frames than could have
+                # elapsed since the anchor (a 1-2 px over-read at a VFX/occlusion edge). Hold the
+                # anchor without dropping sync; the reading is accepted once time catches up.
+                return SolverStepResult(
+                    total_frame=self._anchor_frame,
+                    oc=self._anchor_oc,
+                    cycle=self.fsm.cycle,
+                    direction=self.fsm.direction,
+                    selected_px=self._anchor_fill_px,
+                    committed=False,
+                    frozen=False,
+                    net_advance=self.net_advance,
+                    ticks_since_sync=self._ticks_since_sync,
+                    note="synced_overshoot_hold",
+                )
 
             if best_synced is not None:
                 self._traj_last_fill = best_synced.fill_px

@@ -13,6 +13,7 @@ from ark_costruler.compat.timeline import (
 )
 from ark_costruler.config import list_profiles
 from ark_costruler.core.engine import RulerEngine, RulerSnapshot
+from ark_costruler.server import SERVER_IDS, save_server, server_status
 from ark_costruler.types import ClockSource
 
 API_VERSION = 2
@@ -39,6 +40,16 @@ def format_cycle_display(
 
 
 def build_api_v2_snapshot(
+    engine: RulerEngine,
+    snapshot: RulerSnapshot | None = None,
+) -> dict[str, Any]:
+    """API v2 snapshot plus ``server`` / ``serverLabel`` / ``serverWarning`` (see ``ark_costruler.server``)."""
+    data = _build_api_v2_snapshot_core(engine, snapshot)
+    data.update(server_status(engine.backend))
+    return data
+
+
+def _build_api_v2_snapshot_core(
     engine: RulerEngine,
     snapshot: RulerSnapshot | None = None,
 ) -> dict[str, Any]:
@@ -224,6 +235,13 @@ def dispatch_api_command(command: dict[str, Any], engine: RulerEngine) -> dict[s
     if cmd_type == "toggleLapTimer":
         active = engine.toggle_lap_timer()
         return _ack({"lapActive": active})
+
+    if cmd_type == "setServer":
+        server = command.get("server")
+        if server is not None and server not in SERVER_IDS:
+            return _err(f"Unsupported server: {server!r}; expected one of {', '.join(SERVER_IDS)} or null")
+        save_server(server)
+        return _ack(server_status(engine.backend))
 
     if cmd_type == "startCalibration":
         engine.start_calibration()
