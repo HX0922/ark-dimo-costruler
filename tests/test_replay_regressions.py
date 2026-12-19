@@ -545,3 +545,28 @@ class CostBarHiddenLead(unittest.TestCase):
         clock._apply_ui_scale(False)
         self.assertAlmostEqual(clock.costbar.lead_px, 6.3)
         self.assertEqual(resolve_profile("emulator_1080p").cost_bar_lead_px, 0.0)
+
+
+class TraceRecordsOpenBranch(unittest.TestCase):
+    """The engine trace (saved as-is by ArkAutoplay as *_clock.json) carries the open-branch fields,
+    and a change in them alone starts a new record."""
+
+    def test_dir_open_and_alt_frame_are_recorded(self) -> None:
+        from ark_costruler.types import ClockReading, ClockSource
+
+        profile = resolve_profile("pc_1080p")
+        readings = iter(
+            [
+                ClockReading(580, ClockSource.ORANGE_SEAL, note="paused_hold", direction_open=True, alt_total_frame=601),
+                ClockReading(580, ClockSource.ORANGE_SEAL, note="paused_hold", direction_open=True, alt_total_frame=601),
+                ClockReading(580, ClockSource.ORANGE_SEAL, note="paused_hold"),
+            ]
+        )
+        clock = SimpleNamespace(tick=lambda _f: next(readings), lut=SimpleNamespace(calibrated=True))
+        backend = SimpleNamespace(name="stub")
+        engine = RulerEngine(profile, backend, clock=clock, auto_load_local_lut=False)
+        for i in range(3):
+            engine.step_frame(Frame(width=1920, height=1080, timestamp_s=float(i), row_sampler=lambda _r: []))
+        trace = engine.get_trace()
+        self.assertEqual([(r["F"], r["dir_open"], r["alt_F"], r["cnt"]) for r in trace], [(580, True, 601, 2), (580, False, None, 1)])
+        self.assertEqual(len(engine.get_trace(changes_only=True)), 2)
