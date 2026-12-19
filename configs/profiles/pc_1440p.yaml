@@ -27,6 +27,9 @@ cost_bar_roi:
   y: 1117
   width: 217
   height: 8
+# DP fill left of the ROI that never reads bright (see pc_1080p.yaml): 187 x 0.9 x 4/3 - 217.
+# From client UI data; not measured at 1440p.
+cost_bar_lead_px: 7.4
 
 # Top-right play/pause button icon region
 pause_indicator_roi:
@@ -95,6 +98,7 @@ alt_ui_scale:
     y: 1081
     width: 241
     height: 9
+  cost_bar_lead_px: 8.3         # 187 x 4/3 - 241 (from client UI data; not measured)
   native_full_px: 1109
   nominal_bar_width: 1109.333333
   nominal_bar_offset: 2.0

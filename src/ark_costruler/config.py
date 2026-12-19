@@ -80,6 +80,7 @@ class AltUiScaleConfig:
     armed_threshold_px: int = 700
     fall_drop_px: int = 12
     near_empty_px: int = 20
+    cost_bar_lead_px: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +97,9 @@ class ProfileConfig:
     solver: SolverConfig = field(default_factory=SolverConfig)
     capture: CaptureConfig = field(default_factory=CaptureConfig)
     alt_ui_scale: AltUiScaleConfig | None = None
+    # DP fill that lies left of cost_bar_roi and never reads as bright white (faint gradient):
+    # the fill spans cost_bar_roi.width + cost_bar_lead_px per DP.
+    cost_bar_lead_px: float = 0.0
 
     @property
     def is_1080p(self) -> bool:
@@ -233,6 +237,7 @@ def load_profile(path: str | Path) -> ProfileConfig:
             armed_threshold_px=int(alt_raw.get("armed_threshold_px", 700)),
             fall_drop_px=int(alt_raw.get("fall_drop_px", 12)),
             near_empty_px=int(alt_raw.get("near_empty_px", 20)),
+            cost_bar_lead_px=float(alt_raw.get("cost_bar_lead_px", 0.0)),
         )
 
     return ProfileConfig(
@@ -242,6 +247,7 @@ def load_profile(path: str | Path) -> ProfileConfig:
         native_resolution=Resolution(width=int(res_raw["width"]), height=int(res_raw["height"])),
         seal_bar_roi=_parse_rect(raw["seal_bar_roi"]),
         cost_bar_roi=_parse_rect(raw["cost_bar_roi"]),
+        cost_bar_lead_px=float(raw.get("cost_bar_lead_px", 0.0)),
         pause_indicator_roi=_parse_rect(raw["pause_indicator_roi"]),
         battle_indicator_roi=_parse_rect(raw["battle_indicator_roi"]),
         lut=LutConfig(

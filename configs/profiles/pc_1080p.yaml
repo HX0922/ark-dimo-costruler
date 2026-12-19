@@ -23,6 +23,10 @@ cost_bar_roi:
   y: 838
   width: 162
   height: 5
+# Each DP fills 187 panel units; cost_bar_roi covers the 181-unit panel, and the first ~6 units
+# (left of the ROI, faint gradient) never read as bright white. lead = 187 x scale - ROI width.
+# Measured on the Global 1920x1080 UI 90% recording 2026-12-18: ~5.7 px hidden per DP (asset: 6.3).
+cost_bar_lead_px: 6.3
 
 # Top-right play/pause button icon region
 pause_indicator_roi:
@@ -90,6 +94,7 @@ alt_ui_scale:
     y: 811
     width: 180
     height: 6
+  cost_bar_lead_px: 7.0         # 187 x 1.0 - 180 (from client UI data; not measured)
   native_full_px: 832
   nominal_bar_width: 832.0
   nominal_bar_offset: 1.5

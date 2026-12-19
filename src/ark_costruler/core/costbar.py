@@ -35,8 +35,10 @@ class CostBarFallback:
        advance monotonically frame-by-frame until the master seal bar verifies & overwrites.
     """
 
-    def __init__(self, cost_bar_roi: Rect, *, frames_per_dp: int = 30) -> None:
+    def __init__(self, cost_bar_roi: Rect, *, frames_per_dp: int = 30, lead_px: float = 0.0) -> None:
         self.cost_bar_roi = cost_bar_roi
+        # Fill of each DP that lies before the ROI's first bright pixel (profile cost_bar_lead_px).
+        self.lead_px = max(0.0, float(lead_px))
         self.frames_per_dp = max(1, frames_per_dp)
         self._dp_wraps: int = 0
         self._vanished_from_px: int | None = None
@@ -107,6 +109,13 @@ class CostBarFallback:
                     break
         return white_px, total_px
 
+    def _subframe(self, white_px: int, total_px: int) -> int:
+        """Frames into the current DP: the fill runs over ``lead_px + total_px`` px per DP."""
+        if white_px <= 0 or total_px <= 0:
+            return 0
+        phase = (white_px + self.lead_px) / (total_px + self.lead_px)
+        return int(round(min(1.0, phase) * self.frames_per_dp))
+
     def read(self, frame: Frame) -> CostBarReading:
         """Fallback absolute sub-frame estimate when seal bar is not master."""
         white_px, total_px = self._measure_white_px(frame)
@@ -121,7 +130,7 @@ class CostBarFallback:
         self._last_ratio = ratio
         self._last_white_px = white_px
 
-        subframe = int(round(ratio * self.frames_per_dp))
+        subframe = self._subframe(white_px, total_px)
         total_est = self._dp_wraps * self.frames_per_dp + subframe
         return CostBarReading(
             white_px=white_px,
@@ -172,7 +181,7 @@ class CostBarFallback:
                 white_px=white_px,
                 total_px=total_px,
                 ratio=ratio,
-                estimated_subframe=int(round(ratio * self.frames_per_dp)),
+                estimated_subframe=self._subframe(white_px, total_px),
             )
 
         delta_px = white_px - prev_px
@@ -234,7 +243,7 @@ class CostBarFallback:
             white_px=white_px,
             total_px=total_px,
             ratio=ratio,
-            estimated_subframe=self._dp_wraps * self.frames_per_dp + int(round(ratio * self.frames_per_dp)),
+            estimated_subframe=self._dp_wraps * self.frames_per_dp + self._subframe(white_px, total_px),
             delta_px=delta_px,
             wrapped=wrapped,
             prev_px=prev_px,

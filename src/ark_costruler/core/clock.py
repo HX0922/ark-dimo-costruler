@@ -101,6 +101,7 @@ class OrangeClock:
             confirm_advance=profile.solver.confirm_advance,
         )
         self.costbar = costbar or CostBarFallback(profile.cost_bar_roi)
+        self.costbar.lead_px = profile.cost_bar_lead_px
         self.fuser = DualSourceFuser()
         if profile.platform == PlatformKind.EMULATOR and profile.is_1440p:
             subpixel_mode = "emulator_2k_glow"
@@ -180,6 +181,7 @@ class OrangeClock:
             self._active_ui_scale_is_alt = True
             self.active_seal_roi = alt.seal_bar_roi
             self.active_cost_roi = alt.cost_bar_roi
+            self.costbar.lead_px = alt.cost_bar_lead_px
             self.lut = self._alt_lut
             self.fsm.armed_threshold_px = alt.armed_threshold_px
             self.fsm.fall_drop_px = alt.fall_drop_px
@@ -188,6 +190,7 @@ class OrangeClock:
             self._active_ui_scale_is_alt = False
             self.active_seal_roi = self.profile.seal_bar_roi
             self.active_cost_roi = self.profile.cost_bar_roi
+            self.costbar.lead_px = self.profile.cost_bar_lead_px
             self.lut = self._primary_lut
             self.fsm.armed_threshold_px = self.profile.solver.armed_threshold_px
             self.fsm.fall_drop_px = self.profile.solver.fall_drop_px
